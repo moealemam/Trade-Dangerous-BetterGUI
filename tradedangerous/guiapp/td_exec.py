@@ -10,21 +10,34 @@ import multiprocessing
 import os
 import re
 import sys
+import time
+from collections.abc import Callable
 from multiprocessing.connection import Connection
 from typing import Any
 
 from rich.console import Console
+from sqlalchemy.exc import SQLAlchemyError
 
 from tradedangerous import commands, tradeexcept
 from tradedangerous.commands import exceptions as cmd_exceptions
+from tradedangerous.db import legality, make_engine_from_config
+from tradedangerous.db.station_types import (
+    fleet_carrier_state, settlement_state,
+)
+from tradedangerous.misc.progress import ProgressEvent, set_observer
 
+from .data_tools import (
+    export_folder, export_tables, exported_files, optimize_database,
+)
 from .td_backend import build_backend
 from .td_exec_commands import (
     build_buy_argv,
+    build_export_argv,
     build_local_argv,
     build_market_argv,
     build_nav_argv,
     build_olddata_argv,
+    build_rebuild_argv,
     build_run_argv,
     build_sell_argv,
     build_trade_argv,
@@ -86,6 +99,9 @@ class GuiCommandResult:
     diagnostics_output: str = ''
     structured_result: Any = None
     argv_used: list[str] = field(default_factory=list)
+    # Exception class name, so the GUI can pick a friendly message and a fix.
+    error_type: str | None = None
+    cancelled: bool = False
 
 # The GUI keeps one managed child process per ordinary command. The shell
 # polls this wrapper from asyncio so the app stays responsive, while tool
@@ -108,6 +124,8 @@ class TdCommandProcess:
         )
         self._result_consumed = False
         self._termination_message: str | None = None
+        # Latest progress reading sent by the worker, if any.
+        self.progress: ProgressEvent | None = None
     
     @classmethod
     def launch(cls, request: GuiCommandRequest) -> 'TdCommandProcess':
@@ -131,11 +149,18 @@ class TdCommandProcess:
     def poll_result(self) -> GuiCommandResult | None:
         if self._result_consumed:
             return None
-        if self._parent_conn.poll():
+        # Progress readings share the pipe with the final result. Drain them,
+        # keeping only the newest, until the result (or nothing) is waiting.
+        while self._parent_conn.poll():
             try:
-                result = self._parent_conn.recv()
-            except EOFError:
+                message = self._parent_conn.recv()
+            except (EOFError, OSError):
                 result = self._build_process_exit_result()
+            else:
+                if isinstance(message, ProgressEvent):
+                    self.progress = message
+                    continue
+                result = message
             self._result_consumed = True
             self._process.join(timeout=0.1)
             return result
@@ -168,6 +193,7 @@ class TdCommandProcess:
                 ok=False,
                 error_message=self._termination_message,
                 diagnostics_output=self._termination_message,
+                cancelled=True,
             )
         
         exit_code = self._process.exitcode
@@ -182,6 +208,35 @@ class TdCommandProcess:
                 f'result payload (exit code {exit_code}).'
             ),
         )
+
+class ProgressReporter:
+    """Forward progress to the GUI, at most about ten times a second.
+
+    A new step is always sent, so short phases are never skipped.
+    """
+    
+    MIN_INTERVAL = 0.1
+    
+    def __init__(self, send: Callable[[ProgressEvent], None]) -> None:
+        self._send = send
+        self._last_sent = 0.0
+        self._last_phase: tuple[str, str | None] | None = None
+    
+    def __call__(self, event: ProgressEvent) -> None:
+        now = time.monotonic()
+        phase = (event.label, event.detail)
+        if (
+            phase == self._last_phase
+            and now - self._last_sent < self.MIN_INTERVAL
+        ):
+            return
+        self._last_sent = now
+        self._last_phase = phase
+        try:
+            self._send(event)
+        except OSError:
+            # The GUI went away; the command itself need not care.
+            pass
 
 class _AutoConfirmStdin(io.StringIO):
     """A stdin stand-in for a GUI-confirmed unanchored run.
@@ -218,7 +273,9 @@ def _execute_request_worker(
         except OSError:
             pass
     try:
-        result = TdExecutor().execute(request)
+        reporter = ProgressReporter(result_conn.send)
+        set_observer(reporter)
+        result = TdExecutor(on_progress=reporter).execute(request)
         try:
             # Send the fully prepared GUI result back to the parent. If the
             # payload still contains non-picklable TD objects, fall back to raw
@@ -244,6 +301,7 @@ def _execute_request_worker(
                     diagnostics_output=diagnostics,
                     structured_result=None,
                     argv_used=list(result.argv_used),
+                    error_type=result.error_type,
                 )
             )
     except Exception as exc:
@@ -254,6 +312,7 @@ def _execute_request_worker(
                     ok=False,
                     error_message=str(exc),
                     diagnostics_output=repr(exc),
+                    error_type=type(exc).__name__,
                 )
             )
         except Exception:
@@ -268,6 +327,16 @@ class TdExecutor:
     GUI-oriented sanity checks and reserves the authoritative command
     execution path for the next tranche.
     """
+    
+    def __init__(
+        self,
+        on_progress: Callable[[ProgressEvent], None] | None = None,
+    ) -> None:
+        self._on_progress = on_progress
+    
+    def _report_step(self, label: str) -> None:
+        if self._on_progress is not None:
+            self._on_progress(ProgressEvent(label=label))
     
     def validate_request(self, request: GuiCommandRequest) -> list[str]:
         errors: list[str] = []
@@ -380,6 +449,9 @@ class TdExecutor:
                 validate_optional_float=self._validate_optional_float,
             )
         
+        if request.command == 'export' and not export_tables(request.main_values):
+            errors.append('Export needs at least one table.')
+
         if request.command == 'market':
             validate_market_request(
                 resolved=self._global_command_resolved_values(request),
@@ -404,6 +476,7 @@ class TdExecutor:
                 ok=False,
                 error_message=errors[0],
                 diagnostics_output='\n'.join(errors),
+                error_type='InvalidForm',
             )
         
         if request.command == 'run':
@@ -424,7 +497,11 @@ class TdExecutor:
             return self._execute_nav(request)
         if request.command == 'import':
             return self._execute_import(request)
-        
+        if request.command == 'export':
+            return self._execute_export(request)
+        if request.command == 'maintenance':
+            return self._execute_maintenance(request)
+
         return GuiCommandResult(
             command=request.command,
             ok=False,
@@ -519,11 +596,52 @@ class TdExecutor:
         )
         return self._execute_td_command(request, argv)
     
+    def _execute_export(self, request: GuiCommandRequest) -> GuiCommandResult:
+        values = request.main_values
+        resolved = {**values, 'tables': ','.join(export_tables(values))}
+        result = self._execute_td_command(request, build_export_argv(
+            resolved=resolved,
+            append_option=self._append_option,
+            append_flag=self._append_flag,
+        ))
+        if result.ok:
+            result.structured_result = {
+                'folder': str(export_folder(values)),
+                'rows': exported_files(values),
+            }
+        return result
+
+    def _execute_maintenance(
+        self, request: GuiCommandRequest,
+    ) -> GuiCommandResult:
+        if request.main_values.get('action') == 'rebuild':
+            result = self._execute_td_command(request, build_rebuild_argv(
+                resolved=request.main_values, append_flag=self._append_flag,
+            ))
+            rows = [{
+                'step': 'Rebuild',
+                'result': 'Done. Run an import to get prices back.',
+            }]
+        else:
+            self._report_step('Optimising')
+            try:
+                rows = optimize_database(make_engine_from_config())
+            except (NotImplementedError, OSError, SQLAlchemyError) as exc:
+                return self._error_result(
+                    request.command, [], str(exc), repr(exc),
+                    error_type=type(exc).__name__,
+                )
+            result = GuiCommandResult(command=request.command, ok=True)
+        if result.ok:
+            result.structured_result = {'rows': rows}
+        return result
+
     def _execute_import(self, request: GuiCommandRequest) -> GuiCommandResult:
         resolved = _drop_blank_values(request.main_values)
         argv = build_import_argv(
             resolved=resolved,
             append_option=self._append_option,
+            append_flag=self._append_flag,
         )
         payload = execute_import_command(
             request=request,
@@ -628,12 +746,15 @@ class TdExecutor:
                 if preflight and callable(preflight):
                     preflight()
 
+                self._report_step('Opening database')
                 # Build the backend exactly as the CLI does: a resolver-tier
                 # command gets a TradeORM handle; a no-backend command gets None.
                 tdb = build_backend(cmdenv)
                 try:
                     self._check_trade_data(cmdenv, tdb)
+                    self._report_step('Searching')
                     results = cmdenv.run(tdb)
+                    self._report_step('Preparing results')
                     if results:
                         # Preserve structured data for the GUI table renderer,
                         # but also capture the normal text render for fallback.
@@ -658,15 +779,28 @@ class TdExecutor:
                             structured_result,
                             summary=bool(getattr(cmdenv, 'summary', False)),
                         )
+                        if request.command == 'run':
+                            _add_route_legality(
+                                structured_snapshot, structured_result,
+                                getattr(results, 'summary', None),
+                                getattr(tdb, 'session', None),
+                            )
                 finally:
                     if tdb is not None:
                         tdb.close(final=True)
         except cmd_exceptions.CommandLineError as exc:
-            return self._error_result(request.command, argv, str(exc))
+            return self._error_result(
+                request.command, argv, str(exc), error_type=_failure_type(exc),
+            )
         except tradeexcept.TradeException as exc:
-            return self._error_result(request.command, argv, str(exc))
+            return self._error_result(
+                request.command, argv, str(exc), error_type=_failure_type(exc),
+            )
         except Exception as exc:
-            return self._error_result(request.command, argv, str(exc), repr(exc))
+            return self._error_result(
+                request.command, argv, str(exc), repr(exc),
+                error_type=type(exc).__name__,
+            )
         
         return GuiCommandResult(
             command=request.command,
@@ -725,6 +859,8 @@ class TdExecutor:
         argv: list[str],
         error_message: str,
         diagnostics_output: str | None = None,
+        *,
+        error_type: str | None = None,
     ) -> GuiCommandResult:
         cleaned_error = _strip_ansi(error_message)
         cleaned_diagnostics = _strip_ansi(
@@ -736,6 +872,7 @@ class TdExecutor:
             error_message=cleaned_error,
             diagnostics_output=cleaned_diagnostics,
             argv_used=argv,
+            error_type=error_type,
         )
     
     @staticmethod
@@ -767,6 +904,11 @@ class TdExecutor:
 # Some TD render paths still emit ANSI-coloured CLI text. Strip it before the
 # GUI sees fallback output so transport failures cannot leak escape sequences.
 _ANSI_ESCAPE_RE = re.compile(r'\x1b\[[0-?]*[ -/]*[@-~]')
+
+def _failure_type(exc: BaseException) -> str:
+    # Commands wrap the planner's typed failures for display; the original
+    # type is the one that says what went wrong.
+    return type(exc.__cause__ or exc).__name__
 
 def _strip_ansi(text: str) -> str:
     if not text:
@@ -812,6 +954,26 @@ def _snapshot_run_routes(result: Any, *, summary: bool = False) -> Any:
         'warnings': warnings,
         'summary': bool(summary),
     }
+
+def _add_route_legality(
+    snapshot: dict[str, Any], result: Any, summary: Any, session: Any,
+) -> None:
+    """Say of each sale whether it is legal, if the database knows anything."""
+    snapshot['excluded'] = int(getattr(summary, 'excluded', 0) or 0)
+    routes = getattr(result, 'routes', None)
+    if not routes or session is None or not legality.has_data(session):
+        return
+    sales = [
+        (hop.destination_station.station_id, line.item_id)
+        for route in routes for hop in route.hops for line in hop.cargo.lines
+    ]
+    known = legality.statuses(session, sales)
+    for route, shown in zip(routes, snapshot['routes'], strict=True):
+        for hop, stop in zip(route.hops, shown['stops'][1:], strict=True):
+            station = hop.destination_station
+            for line, sale in zip(hop.cargo.lines, stop['sell'], strict=True):
+                sale['legality'] = known[station.station_id, line.item_id]
+                sale['black_market'] = station.black_market
 
 def _run_warning_text(warning: Any) -> str:
     # Reuse the planner's own warning wording so the GUI matches the CLI.
@@ -881,6 +1043,7 @@ def _run_stops(hops: list[Any], starting: int) -> list[dict[str, Any]]:
             {
                 'station': station.dbname,
                 'nav': _run_nav_lines(buy_hop),
+                'leg': _run_leg(buy_hop),
                 'sell': _run_cargo_lines(sell_hop, 'sell'),
                 'buy': _run_cargo_lines(buy_hop, 'buy'),
                 'profit': profit,
@@ -905,27 +1068,38 @@ def _run_cargo_lines(hop: Any, side: str) -> list[dict[str, Any]]:
         )
     return lines
 
-def _run_nav_lines(hop: Any) -> list[str]:
-    # The leg leaving this station, one jump per line like render_rich's verbose
-    # tier: the system jumped to and that leg's own length. Empty when the hop
-    # carries no jump path (--direct, where the commander plots it themselves).
-    if hop is None:
-        return []
+def _run_leg(hop: Any) -> dict[str, Any] | None:
+    # The flight leaving this station: each system jumped to and that jump's own
+    # length. None when the hop carries no jump path (--direct, where the
+    # commander plots it themselves).
     leg = getattr(hop, 'jump_path', None)
     if leg is None:
-        return []
-    if getattr(leg, 'is_same_system', False):
-        return [f'Supercruise · {leg.distance_ly:.1f} ly']
+        return None
+    same_system = bool(getattr(leg, 'is_same_system', False))
     systems = list(getattr(leg, 'systems', ()) or ())
-    lines: list[str] = []
+    steps: list[dict[str, Any]] = []
     for index in range(1, len(systems)):
         previous, system = systems[index - 1], systems[index]
         leg_ly = math.dist(
             (previous.x, previous.y, previous.z),
             (system.x, system.y, system.z),
         )
-        lines.append(f'{system.dbname} · {leg_ly:.1f} ly')
-    return lines
+        steps.append({'name': system.dbname, 'ly': leg_ly})
+    return {
+        'same_system': same_system,
+        'jumps': 0 if same_system else int(getattr(leg, 'jumps', 0) or 0),
+        'ly': float(getattr(leg, 'distance_ly', 0.0) or 0.0),
+        'systems': [] if same_system else steps,
+    }
+
+def _run_nav_lines(hop: Any) -> list[str]:
+    # The same flight as text, one jump per line like render_rich's verbose tier.
+    leg = _run_leg(hop)
+    if leg is None:
+        return []
+    if leg['same_system']:
+        return [f'Supercruise · {leg["ly"]:.1f} ly']
+    return [f'{step["name"]} · {step["ly"]:.1f} ly' for step in leg['systems']]
 
 def _run_line_capped(line: Any) -> bool:
     # Mirrors render_rich._bulk_capped: a Metals/Minerals line loaded right up to
@@ -1003,6 +1177,12 @@ def _snapshot_value(value: Any) -> Any:
     return str(value)
 
 def _snapshot_station(station: Any) -> dict[str, Any]:
+    # Carriers and settlements are told apart by station type, not by a column.
+    type_id = getattr(station, 'type_id', None)
+    fleet = settlement = None
+    if type_id is not None:
+        fleet = fleet_carrier_state(type_id)
+        settlement = settlement_state(type_id)
     return {
         'name': _named_display_value(station),
         'dbname': _display_attr(station, 'dbname'),
@@ -1016,8 +1196,8 @@ def _snapshot_station(station: Any) -> dict[str, Any]:
         'repair': _display_attr(station, 'repair'),
         'maxPadSize': _display_attr(station, 'maxPadSize', 'max_pad_size'),
         'planetary': _display_attr(station, 'planetary'),
-        'fleet': _display_attr(station, 'fleet'),
-        'settlement': _display_attr(station, 'settlement'),
+        'fleet': fleet,
+        'settlement': settlement,
         'itemCount': _display_attr(station, 'itemCount', 'item_count'),
     }
 

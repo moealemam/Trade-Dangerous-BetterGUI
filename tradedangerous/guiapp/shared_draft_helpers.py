@@ -2,9 +2,28 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any, Callable
 
 from nicegui import ui
+
+from . import feedback
+
+@contextmanager
+def advanced_section(values: dict[str, Any]) -> Iterator[None]:
+    """Less common options, opened within the page.
+
+    The heading counts the options in use, so a setting left behind from an
+    earlier search is never invisible.
+    """
+    used = sum(1 for value in values.values() if value not in (None, '', False))
+    title = f'Advanced ({used} set)' if used else 'Advanced'
+    with ui.expansion(title, icon='tune').classes(
+        'w-full td-advanced'
+    ).mark('advanced'):
+        with ui.column().classes('w-full gap-5'):
+            yield
 
 class DraftValueHelper:
     """Provide consistent widget-to-draft update semantics across workspaces."""
@@ -41,7 +60,7 @@ class DraftValueHelper:
                 payload[key] = int(value)
                 self.on_changed()
                 return
-            ui.notify(f'{label} must be an integer.', color='negative')
+            feedback.error(f'{label} must be an integer.')
             return
         
         if isinstance(value, int):
@@ -49,7 +68,7 @@ class DraftValueHelper:
             self.on_changed()
             return
         
-        ui.notify(f'{label} must be an integer.', color='negative')
+        feedback.error(f'{label} must be an integer.')
     
     def _set_float(
         self,

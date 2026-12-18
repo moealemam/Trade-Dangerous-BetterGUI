@@ -176,6 +176,32 @@ CREATE INDEX si_itm_dmdpr ON StationItem(item_id, demand_price) WHERE demand_pri
 CREATE INDEX si_itm_suppr ON StationItem(item_id, supply_price) WHERE supply_price > 0;
 
 --
+-- What each station prohibits. A StationLegality row says we know the
+-- station's list and how old it is; without one, its legality is unknown.
+--
+CREATE TABLE StationLegality
+ (
+  station_id BIGINT NOT NULL PRIMARY KEY,
+  modified DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL,
+
+  FOREIGN KEY (station_id) REFERENCES Station(station_id)
+    ON UPDATE CASCADE ON DELETE CASCADE
+) WITHOUT ROWID;
+
+CREATE TABLE StationProhibited
+ (
+  station_id BIGINT NOT NULL,
+  item_id INTEGER NOT NULL,
+
+  PRIMARY KEY (station_id, item_id),
+  FOREIGN KEY (station_id) REFERENCES Station(station_id)
+    ON UPDATE CASCADE ON DELETE CASCADE,
+  FOREIGN KEY (item_id) REFERENCES Item(item_id)
+    ON UPDATE CASCADE ON DELETE CASCADE
+) WITHOUT ROWID;
+CREATE INDEX idx_prohibited_by_item ON StationProhibited(item_id);
+
+--
 -- The FDevShipyard table maps the FDev API IDs to data
 -- ready for EDDN.
 --

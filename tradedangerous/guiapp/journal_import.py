@@ -36,6 +36,8 @@ class JournalFacts:
     ship_name: str | None = None        # player ShipName, else ident, else type
     ship_type: str | None = None        # internal type symbol, e.g. 'explorer_nx'
     ship_ident: str | None = None
+    star_system: str | None = None
+    station_name: str | None = None     # only while docked
     # Field labels that were populated, for a clear "what was imported" report.
     filled: list[str] = field(default_factory=list)
 
@@ -65,6 +67,10 @@ def read_journal_facts(journal_dir: str | None) -> JournalFacts:
     facts = JournalFacts()
     facts.commander_name = _clean(status.commander)
     facts.cargo_capacity = _int(status.cargo_space)
+
+    facts.star_system = _clean(getattr(status, 'star_system', None))
+    if getattr(status, 'docked', False):
+        facts.station_name = _clean(getattr(status, 'station_name', None))
 
     # get_status() does not surface credits, rebuy or ship identity, so collect
     # those from the most recent LoadGame/Loadout events directly.
@@ -103,6 +109,8 @@ def _label_filled(facts: JournalFacts) -> list[str]:
         labels.append('Capacity')
     if facts.insurance is not None:
         labels.append('Insurance')
+    if facts.star_system is not None:
+        labels.append('Location')
     return labels
 
 def _clean(value: object) -> str | None:

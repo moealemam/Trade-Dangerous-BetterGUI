@@ -8,11 +8,16 @@ from typing import Any
 
 from .profiles import CommandDraft, GlobalSettings, GuiStore, ShipProfile
 
+# GUI-only pages: nothing to remember between visits.
+NO_DRAFT = frozenset({'settings', 'home'})
+
+
 class ExecutionStatus(str, Enum):
     IDLE = 'idle'
     RUNNING = 'running'
     SUCCEEDED = 'succeeded'
     FAILED = 'failed'
+    CANCELLED = 'cancelled'
 
 @dataclass(slots=True)
 class WorkingGlobalState:
@@ -99,6 +104,7 @@ class ExecutionState:
     # Structured output for the right pane. This may now be either the original
     # in-process adapter payload or a plain subprocess-safe snapshot.
     structured_result: Any = None
+    error_type: str | None = None
     import_log_lines: list[str] = field(default_factory=list)
     import_status_text: str = ''
     import_parent_label: str | None = None
@@ -129,7 +135,7 @@ class SessionState:
     def from_store(cls, store: GuiStore) -> 'SessionState':
         store.ensure_defaults()
         profile = store.require_profile(store.selected_profile_id)
-        if store.selected_command == 'settings':
+        if store.selected_command in NO_DRAFT:
             # Settings is a GUI-only workspace, so it does not reuse a command
             # draft intended for CLI-backed execution.
             draft = CommandDraft()
@@ -149,7 +155,7 @@ class SessionState:
     def set_command(self, store: GuiStore, command: str) -> None:
         self.selected_command = command
         store.selected_command = command
-        if command == 'settings':
+        if command in NO_DRAFT:
             self.draft = CommandDraft()
             return
         self.draft = store.get_or_create_draft(command)
@@ -212,6 +218,7 @@ class SessionState:
         raw_output: str = '',
         diagnostics_output: str = '',
         structured_result: Any = None,
+        error_type: str | None = None,
         import_log_lines: list[str] | None = None,
         import_status_text: str = '',
         import_parent_label: str | None = None,
@@ -232,6 +239,7 @@ class SessionState:
             raw_output=raw_output,
             diagnostics_output=diagnostics_output,
             structured_result=structured_result,
+            error_type=error_type,
             import_log_lines=list(import_log_lines or []),
             import_status_text=import_status_text,
             import_parent_label=import_parent_label,

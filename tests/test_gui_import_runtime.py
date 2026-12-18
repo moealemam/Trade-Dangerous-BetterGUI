@@ -285,7 +285,8 @@ def test_later_solo_import_does_not_change_crowdsourced_mode(monkeypatch):
     )
 
     assert store.data_mode == 'crowdsourced'
-    assert saved_modes == []
+    # Saved once, to date the import; the mode is untouched.
+    assert saved_modes == ['crowdsourced']
 
 def test_later_normal_import_does_not_change_solo_mode(monkeypatch):
     store, _request, saved_modes = _run_import_mode_case(
@@ -296,7 +297,8 @@ def test_later_normal_import_does_not_change_solo_mode(monkeypatch):
     )
 
     assert store.data_mode == 'solo'
-    assert saved_modes == []
+    # Saved once, to date the import; the mode is untouched.
+    assert saved_modes == ['solo']
 
 def test_initial_import_mode_uses_request_snapshot(monkeypatch):
     store, request, saved_modes = _run_import_mode_case(

@@ -29,6 +29,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Session, aliased
 
+from tradedangerous.db.legality import sale_filters, sale_filters_sql
 from tradedangerous.db.orm_models import Category, Item, Station, StationItem, System
 from tradedangerous.db.utils import analyze_temp_table, force_order_join
 from tradedangerous.db.station_types import (
@@ -778,6 +779,10 @@ def fetch_station_pair_candidates(
         # the whole buy->sell pair (the pair is matched on item_id), so the
         # commodity never enters cargo and is never sold.
         filters.append(source_item.item_id.notin_(request.avoid_item_ids))
+    # Legality is the buyer's: the same goods may be fine at the next stop.
+    filters += sale_filters(
+        request.legality, destination_item.station_id, destination_item.item_id,
+    )
 
     stmt = (
         select(
@@ -900,6 +905,7 @@ def _usable_buying_filters(
         # are above the cap has no usable buying data under the user's
         # settings.
         filters.append(StationItem.demand_price <= request.max_price)
+    filters += sale_filters(request.legality, StationItem.station_id, StationItem.item_id)
     return filters
 
 
@@ -1022,6 +1028,7 @@ def _demand_constant_row_filters(request: RunRequest, cutoff):
         filters.append(StationItem.modified >= cutoff)
     if request.max_price > 0:
         filters.append(StationItem.demand_price <= request.max_price)
+    filters += sale_filters(request.legality, StationItem.station_id, StationItem.item_id)
     return filters
 
 
@@ -1300,6 +1307,7 @@ def _demand_viability_filters(item, request: RunRequest, cutoff) -> list:
         filters.append(item.modified >= cutoff)
     if request.max_price > 0:
         filters.append(item.demand_price <= request.max_price)
+    filters += sale_filters(request.legality, item.station_id, item.item_id)
     return filters
 
 
@@ -2396,6 +2404,7 @@ def _bounds_aggregate(
     min_units: int | None,
     cutoff: datetime | None,
     max_price: int,
+    extra_clauses: tuple[str, ...] = (),
 ) -> dict[int, int]:
     """Aggregate one per-item price bound over the qualifying stations.
 
@@ -2415,6 +2424,7 @@ def _bounds_aggregate(
         "si.station_id = q.station_id",
         f"si.{price_column} > 0",
         f"si.{units_column} >= :units_floor",
+        *extra_clauses,
     ]
     params: dict[str, object] = {"units_floor": units_floor}
     if price_ceiling is not None:
@@ -2515,6 +2525,7 @@ def _unanchored_item_bounds(
         min_units=request.min_demand,
         cutoff=cutoff,
         max_price=request.max_price,
+        extra_clauses=tuple(sale_filters_sql(request.legality, "si")),
     )
     bounds: list[tuple[int, int]] = []
     for item_id, supply_price in min_supply.items():
@@ -2651,6 +2662,7 @@ def _reduce_demand_by_system(
         filters.append(StationItem.modified >= cutoff)
     if request.max_price > 0:
         filters.append(StationItem.demand_price <= request.max_price)
+    filters += sale_filters(request.legality, StationItem.station_id, StationItem.item_id)
 
     # cast(demand * 0.25 AS INTEGER) is the dialect-portable floor: both
     # SQLite and MariaDB return float for the multiplication and truncate

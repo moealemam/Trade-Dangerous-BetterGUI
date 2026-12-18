@@ -61,3 +61,5 @@ TradeDangerous-listener/
 docs/_build/
 # Quarantined interim/refactor documentation: kept on disk, out of git.
 docs/_quarantine/
+# Local GUI baseline screenshots (contain personal commander data).
+gui-baseline/

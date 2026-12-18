@@ -5,14 +5,18 @@ import typing
 
 from .commandenv import Needs, ResultRow, echo_resolution
 from .exceptions import CommandLineError, NoDataError, GameDataError
-from .parsing import ParseArgument, MutuallyExclusiveGroup
+from .legality import excluded_text, requested_mode
+from .parsing import (
+    LegalOnlySwitch, LegalStrictSwitch, MutuallyExclusiveGroup, ParseArgument,
+)
 from tradedangerous import TradeException, TradeORM
-from tradedangerous.db import orm_models as models
+from tradedangerous import formatting
+from tradedangerous.db import legality, orm_models as models
 from tradedangerous.db.utils import age_in_days
 from tradedangerous.tradegame import EliteGame, JsonFiles, require_game_data
 from tradedangerous.formatting import RowFormat, max_len
 
-from sqlalchemy import select, func
+from sqlalchemy import and_, func, not_, select
 from sqlalchemy.orm import aliased
 
 
@@ -104,6 +108,8 @@ switches = [
         choices = ['per-station', 'per-item', 'station'],
         default = None,
     ),
+    LegalOnlySwitch(),
+    LegalStrictSwitch(),
 ]
 
 
@@ -326,6 +332,7 @@ def run(results: CommandResults, cmdenv: CommandEnv, tdb: TradeORM) -> CommandRe
             seller_stn.name.label("from_station"),
             buyer_stn.station_id.label("to_id"),
             buyer_stn.name.label("to_station"),
+            buyer_stn.blackmarket.label("to_blackmarket"),
             seller.supply_price.label("sup_price"),
             seller.supply_units.label("sup_units"),
             seller.supply_level.label("sup_level"),
@@ -361,6 +368,21 @@ def run(results: CommandResults, cmdenv: CommandEnv, tdb: TradeORM) -> CommandRe
             age_in_days(tdb.session, seller.modified) <= cmdenv.maxAge,
             age_in_days(tdb.session, buyer.modified) <= cmdenv.maxAge,
         )
+    # --legal-only: what the buyer prohibits is not a trade.
+    excluded = 0
+    legal_mode = requested_mode(cmdenv, tdb.session)
+    if legal_mode:
+        allowed = and_(*legality.sale_filters(
+            legal_mode, buyer.station_id, buyer.item_id,
+        ))
+        excluded = tdb.session.scalar(
+            select(func.count()).select_from(
+                base.where(
+                    not_(allowed), gain_expr >= cmdenv.minGainPerTon,
+                ).subquery()
+            )
+        )
+        base = base.where(allowed)
     # Deterministic ordering: best gain first, ties broken stably so the
     # rankings and repeated runs are reproducible.
     order_cols = (
@@ -415,7 +437,8 @@ def run(results: CommandResults, cmdenv: CommandEnv, tdb: TradeORM) -> CommandRe
     trades = tdb.session.execute(stmt).all()
     cmdenv.DEBUG0("Raw result count: {}", len(trades))
     if not trades:
-        raise NoDataError(f"No profitable trades {lhs.name} -> {rhs.name}")
+        hint = f" ({excluded_text(excluded, cmdenv)})" if excluded else ""
+        raise NoDataError(f"No profitable trades {lhs.name} -> {rhs.name}{hint}")
     
     
     results.summary = ResultRow(color=cmdenv.color)
@@ -425,6 +448,12 @@ def run(results: CommandResults, cmdenv: CommandEnv, tdb: TradeORM) -> CommandRe
     results.summary.destMulti = dest_multi
     results.summary.autoLimit = auto_limit
     results.summary.local = local
+    results.summary.excluded = excluded
+    legal_status = None
+    if legality.has_data(tdb.session):
+        legal_status = legality.statuses(
+            tdb.session, ((r.to_id, r.item_id) for r in trades),
+        )
     
     now = datetime.datetime.now(tz=datetime.timezone.utc)
     
@@ -488,6 +517,8 @@ def run(results: CommandResults, cmdenv: CommandEnv, tdb: TradeORM) -> CommandRe
             "dem_age": age(now, r.dem_modified),
             "gain": r.gain,
             "units": units,
+            "legality": legal_status[r.to_id, r.item_id] if legal_status else None,
+            "to_blackmarket": r.to_blackmarket,
         })
         if want_load and units_seen >= cargo_space:
             break
@@ -542,6 +573,10 @@ def render(results, cmdenv, tdb):
         rowFmt.addColumn('Units',  '>', 6, key=lambda row: f'{row["units"]:n}')
         rowFmt.addColumn('Profit', '>', 11, key=lambda row: f'{row["units"]*row["gain"]:n}')
     
+    if any(row["legality"] for row in results.rows):
+        rowFmt.addColumn('Legal', '>', 5,
+            key=lambda row: formatting.legalStates[row["legality"]])
+
     heading, underline = rowFmt.heading()
     if not cmdenv.quiet:
         summary = results.summary
@@ -553,6 +588,8 @@ def render(results, cmdenv, tdb):
             print(f"(showing the top {summary.autoLimit} by profit; "
                   f"pass --limit or --best to choose how many)")
         print(f"{len(results.rows)} trades found.")
+        if summary.excluded:
+            print(excluded_text(summary.excluded, cmdenv))
         print(heading)
         print(underline)
     

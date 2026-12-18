@@ -22,6 +22,9 @@ class _FakeElement:
     def tooltip(self, _value):
         return self
     
+    def mark(self, _value):
+        return self
+    
     def __enter__(self):
         return self
     
@@ -58,6 +61,9 @@ class _FakeUI:
         return _FakeElement()
     
     def select(self, *_args, **_kwargs):
+        return _FakeElement()
+    
+    def switch(self, *_args, **_kwargs):
         return _FakeElement()
     
     def button(self, *_args, **_kwargs):

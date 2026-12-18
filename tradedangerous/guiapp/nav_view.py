@@ -6,6 +6,7 @@ from typing import Callable
 
 from nicegui import ui
 
+from . import feedback
 from .autocomplete import AutocompleteInput, build_system_autocomplete_input
 from .profiles import CommandDraft
 from .shared_draft_helpers import DraftValueHelper
@@ -43,8 +44,6 @@ class NavWorkspace(DraftValueHelper):
             self._build_route_section()
             self._build_option_section(via_dialog, avoid_dialog)
             self._build_filter_section()
-            with ui.row().classes('gap-2'):
-                ui.button('Execute Nav', on_click=self.on_execute)
 
     def _build_route_section(self) -> None:
         with ui.card().classes('w-full'):
@@ -145,7 +144,7 @@ class NavWorkspace(DraftValueHelper):
     def _build_via_editor_dialog(self) -> ui.dialog:
         dialog = ui.dialog()
         with dialog, ui.card().classes('gap-3').style(
-            'min-width: 52rem; max-width: 95vw; min-height: 34rem;'
+            'width: min(52rem, 95vw); max-width: 95vw; min-height: 34rem;'
         ):
             ui.label('Edit Via Waypoints')
             ui.label(
@@ -187,7 +186,7 @@ class NavWorkspace(DraftValueHelper):
     def _build_avoid_editor_dialog(self) -> ui.dialog:
         dialog = ui.dialog()
         with dialog, ui.card().classes('gap-3').style(
-            'min-width: 52rem; max-width: 95vw; min-height: 34rem;'
+            'width: min(52rem, 95vw); max-width: 95vw; min-height: 34rem;'
         ):
             ui.label('Edit Avoid Systems')
             ui.label(
@@ -359,18 +358,16 @@ class NavWorkspace(DraftValueHelper):
     def _on_add_nav_via(self) -> None:
         system_name = self._resolve_nav_system_name(self.nav_via_candidate_text)
         if system_name is None:
-            ui.notify(
+            feedback.warning(
                 'Choose a valid system for Via.',
-                color='warning',
-            )
+)
             return
 
         entries = self._nav_via_entries()
         if any(entry.casefold() == system_name.casefold() for entry in entries):
-            ui.notify(
+            feedback.warning(
                 f'{system_name} is already in Via.',
-                color='warning',
-            )
+)
             return
 
         entries.append(system_name)
@@ -382,18 +379,16 @@ class NavWorkspace(DraftValueHelper):
             self.nav_avoid_candidate_text
         )
         if system_name is None:
-            ui.notify(
+            feedback.warning(
                 'Choose a valid system for Avoid.',
-                color='warning',
-            )
+)
             return
 
         entries = self._nav_avoid_entries()
         if any(entry.casefold() == system_name.casefold() for entry in entries):
-            ui.notify(
+            feedback.warning(
                 f'{system_name} is already in Avoid.',
-                color='warning',
-            )
+)
             return
 
         entries.append(system_name)

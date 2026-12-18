@@ -25,6 +25,9 @@ planetStates     = {'?': '?', 'Y': 'Yes', 'N': 'No'}
 fleetStates      = {'?': '?', 'Y': 'Yes', 'N': 'No'}
 settlementStates = {'?': '?', 'Y': 'Yes', 'N': 'No'}
 
+# Whether goods may be sold at a station (see db/legality.py).
+legalStates      = {'legal': 'Yes', 'illegal': 'No', 'unknown': '?'}
+
 # Landing-pad size code -> short label.
 padSizes         = {'?': '?', 'S': 'Sml', 'M': 'Med', 'L': 'Lrg'}
 

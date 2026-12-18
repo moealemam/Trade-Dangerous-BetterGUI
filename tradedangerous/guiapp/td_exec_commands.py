@@ -7,6 +7,23 @@ from typing import Any, Callable
 # This module is the final field-name-to-argv translation layer after the GUI
 # has merged inherited context, main inputs, and advanced dialog values.
 
+def _append_legality(
+    argv: list[str],
+    resolved: dict[str, Any],
+    append_flag: Callable[[list[str], str, Any], None],
+) -> None:
+    """Leave illegal goods out unless the player allowed them.
+
+    The shell sets ``legalityKnown`` once the database has any legality data.
+    Without it the filter could not do anything, so it isn't asked for.
+    """
+    wanted = bool(
+        resolved.get('legalityKnown') and not resolved.get('allowIllegal')
+    )
+    strict = bool(resolved.get('legalStrict'))
+    append_flag(argv, '--legal-only', wanted and not strict)
+    append_flag(argv, '--legal-strict', wanted and strict)
+
 def build_run_argv(
     *,
     resolved: dict[str, Any],
@@ -80,6 +97,7 @@ def build_run_argv(
     append_option(argv, '--supply', resolved.get('supply'))
     append_option(argv, '--demand', resolved.get('demand'))
     append_flag(argv, '--no-bulk-cap', resolved.get('noBulkCap'))
+    _append_legality(argv, resolved, append_flag)
     append_flag(argv, '--summary', resolved.get('summary'))
     return argv
 
@@ -110,7 +128,16 @@ def build_buy_argv(
         append_option=append_option,
         append_flag=append_flag,
     )
+    _append_avoid(argv, resolved, split_search_terms)
     return argv
+
+def _append_avoid(
+    argv: list[str],
+    resolved: dict[str, Any],
+    split_search_terms: Callable[[Any], list[str]],
+) -> None:
+    for place in split_search_terms(resolved.get('avoid')):
+        argv.extend(['--avoid', place])
 
 def validate_buy_request(
     *,
@@ -173,6 +200,8 @@ def build_sell_argv(
         append_option=append_option,
         append_flag=append_flag,
     )
+    _append_legality(argv, resolved, append_flag)
+    _append_avoid(argv, resolved, split_search_terms)
     return argv
 
 def validate_sell_request(
@@ -263,6 +292,7 @@ def build_trade_argv(
     append_option(argv, '--best', resolved.get('best'))
     # Direct inherits the commander-wide maximum data age from the global pane.
     append_option(argv, '--age', resolved.get('max_data_age_days'))
+    _append_legality(argv, resolved, append_flag)
     if not local:
         append_flag(argv, '--reverse', resolved.get('reverse'))
     
@@ -347,6 +377,7 @@ def build_local_argv(
     append_option(argv, '--fleet-carrier', resolved.get('fleet'))
     append_option(argv, '--settlement', resolved.get('settlement'))
     
+    append_flag(argv, '--stations', resolved.get('stations'))
     append_flag(argv, '--trading', resolved.get('trading'))
     append_option(argv, '--black-market', 'Y' if resolved.get('blackMarket') else None)
     append_flag(argv, '--shipyard', resolved.get('shipyard'))
@@ -456,3 +487,24 @@ def validate_olddata_request(
     if resolved.get('route') and not near:
         errors.append('Old Data route sorting requires Near.')
 
+def build_export_argv(
+    *,
+    resolved: dict[str, Any],
+    append_option: Callable[[list[str], str, Any], None],
+    append_flag: Callable[[list[str], str, Any], None],
+) -> list[str]:
+    argv = ['tradegui.py', 'export']
+    append_option(argv, '--path', str(resolved.get('path') or '').strip().strip('"'))
+    append_option(argv, '--tables', resolved.get('tables'))
+    append_flag(argv, '--delete-empty', resolved.get('deleteEmpty'))
+    return argv
+
+def build_rebuild_argv(
+    *,
+    resolved: dict[str, Any],
+    append_flag: Callable[[list[str], str, Any], None],
+) -> list[str]:
+    # --force: the GUI asks before replacing a database that exists.
+    argv = ['tradegui.py', 'buildcache', '--force']
+    append_flag(argv, '--ignore-unknown', resolved.get('ignoreUnknown'))
+    return argv

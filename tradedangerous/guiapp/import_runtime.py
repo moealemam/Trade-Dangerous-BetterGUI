@@ -9,6 +9,8 @@ from queue import Empty
 from threading import Lock
 from typing import Any, Callable, Protocol
 
+from .import_sources import clear_one_shot_options
+
 
 @dataclass(slots=True)
 class ImportProgressState:
@@ -304,7 +306,7 @@ class ImportCommandProcess:
         )
 
 
-def build_import_request(*, draft: Any) -> Any:
+def build_import_request(*, draft: Any, journal_dir: str | None = None) -> Any:
     from .td_exec import GuiCommandRequest
 
     return GuiCommandRequest(
@@ -314,11 +316,12 @@ def build_import_request(*, draft: Any) -> Any:
         context_overrides=dict(draft.context_overrides),
         global_values={},
         ship_profile_values={},
+        journal_dir=journal_dir,
     )
 
 
 def consume_one_shot_import_flags(*, draft: Any) -> bool:
-    changed = False
+    changed = clear_one_shot_options(draft.main_values)
 
     for key in ('clean', 'optimize', 'force'):
         if draft.main_values.pop(key, None):

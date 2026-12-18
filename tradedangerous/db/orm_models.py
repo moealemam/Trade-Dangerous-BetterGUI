@@ -299,6 +299,42 @@ class StationItem(Base):
     )
 
 
+class StationLegality(Base):
+    """ StationLegality records that we know what a station prohibits, and how
+        old that knowledge is. No row means "unknown", which is not the same as
+        a station that prohibits nothing. See db/legality.py. """
+    __tablename__ = "StationLegality"
+
+    station_id: Mapped[int] = mapped_column(
+        BigInteger,
+        ForeignKey("Station.station_id", ondelete="CASCADE", onupdate="CASCADE"),
+        primary_key=True,
+    )
+    modified: Mapped[str] = mapped_column(DateTime6(), server_default=now6(), nullable=False)
+
+    __table_args__ = ({"sqlite_with_rowid": False},)
+
+
+class StationProhibited(Base):
+    """ StationProhibited lists the commodities that are illegal to sell at a station. """
+    __tablename__ = "StationProhibited"
+
+    station_id: Mapped[int] = mapped_column(
+        BigInteger,
+        ForeignKey("Station.station_id", ondelete="CASCADE", onupdate="CASCADE"),
+        primary_key=True,
+    )
+    item_id: Mapped[int] = mapped_column(
+        ForeignKey("Item.item_id", ondelete="CASCADE", onupdate="CASCADE"),
+        primary_key=True,
+    )
+
+    __table_args__ = (
+        Index("idx_prohibited_by_item", "item_id"),
+        {"sqlite_with_rowid": False},
+    )
+
+
 class Ship(Base):
     """ Ship provides the fundamental classes of ships that the player can purchase in-game. """
     __tablename__ = "Ship"
@@ -353,6 +389,8 @@ __all__ = [
     "Category",
     "Item",
     "StationItem",
+    "StationLegality",
+    "StationProhibited",
     "Ship",
     "ShipVendor",
     "FDevShipyard",

@@ -1,15 +1,16 @@
-; Update AppVersion and OutputBaseFilename for each release.
+; Change the version here for each release.
+#define AppVer "0.1"
 
 [Setup]
-AppId=TradeDangerous
-AppName=Trade Dangerous
-AppVersion={#TDVersion}
-AppPublisher=Trade Dangerous Dev Team
-DefaultDirName={autopf}\TradeDangerous
-DefaultGroupName=Trade Dangerous
-OutputBaseFilename=TradeDangerous-Setup-{#TDVersion}
+AppId=TradeDangerousBetterGUI
+AppName=Trade Dangerous Better GUI
+AppVersion={#AppVer}
+AppPublisher=Trade Dangerous Dev Team, Mohammed Alemam
+DefaultDirName={autopf}\TradeDangerousBetterGUI
+DefaultGroupName=Trade Dangerous Better GUI
+OutputBaseFilename=TradeDangerousBetterGUI-Setup-{#AppVer}
 SetupIconFile=tradedangerouscrest.ico
-UninstallDisplayIcon={app}\TradeDangerous.exe
+UninstallDisplayIcon={app}\TradeDangerousBetterGUI.exe
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 PrivilegesRequired=admin
@@ -18,14 +19,14 @@ PrivilegesRequired=admin
 Name: "desktopicon"; Description: "Create a &desktop shortcut"; Flags: unchecked
 
 [Files]
-Source: "dist\TradeDangerous\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "dist\TradeDangerousBetterGUI\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{group}\Trade Dangerous"; Filename: "{app}\TradeDangerous.exe"; WorkingDir: "{app}"
-Name: "{commondesktop}\Trade Dangerous"; Filename: "{app}\TradeDangerous.exe"; WorkingDir: "{app}"; Tasks: desktopicon
+Name: "{group}\Trade Dangerous Better GUI"; Filename: "{app}\TradeDangerousBetterGUI.exe"; WorkingDir: "{app}"
+Name: "{commondesktop}\Trade Dangerous Better GUI"; Filename: "{app}\TradeDangerousBetterGUI.exe"; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Registry]
-Root: HKLM; Subkey: "Software\TradeDangerous"; ValueType: string; ValueName: "InstallChannel"; ValueData: "packaged"; Flags: uninsdeletekey
+Root: HKLM; Subkey: "Software\TradeDangerous"; ValueType: string; ValueName: "InstallChannel"; ValueData: "packaged"
 
 [Code]
 function GetUserDataDir(Param: String): String;
@@ -42,7 +43,7 @@ begin
     DataDir := GetUserDataDir('');
     if DirExists(DataDir) then begin
       Response := SuppressibleMsgBox(
-        'Do you also want to remove your Trade Dangerous user data?' + #13#10 + #13#10 +
+        'Do you also want to remove your Trade Dangerous Better GUI user data?' + #13#10 + #13#10 +
         DataDir,
         mbConfirmation,
         MB_YESNO,

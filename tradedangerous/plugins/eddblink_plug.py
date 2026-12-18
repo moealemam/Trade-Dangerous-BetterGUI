@@ -20,7 +20,7 @@ from sqlalchemy import delete, exists, func, insert, select, text
 
 from tradedangerous import plugins, transfers, TradeException
 from tradedangerous.db import import_csv as td_cache
-from tradedangerous.db import orm_models as SA, lifecycle
+from tradedangerous.db import legality, orm_models as SA, lifecycle
 from tradedangerous.db.utils import (
     begin_bulk_mode, end_bulk_mode,
     get_import_batch_size,
@@ -909,6 +909,13 @@ class ImportPlugin(plugins.ImportPluginBase):
 
             self._refresh_dump_tables(jobs)
             self.tdb.close()
+
+        # A rebuild (this one, or one that was cut short) set aside what
+        # stations prohibit; none of our own files carry it.
+        with self.tdb.session_maker() as session:
+            restored = legality.restore(session)
+        if restored:
+            self.tdenv.NOTE("Kept the legality data of {:,} stations.", restored)
 
         if self.getOption("purge"):
             self.purgeSystems()

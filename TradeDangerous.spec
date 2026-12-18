@@ -11,7 +11,14 @@ a = Analysis(
     pathex=[],
     binaries=[],
     datas=datas,
-    hiddenimports=['tradedangerous.plugins.eddblink_plug'],
+    # Plugins are loaded by name at run time, so PyInstaller can't see them.
+    hiddenimports=[
+        'tradedangerous.plugins.eddblink_plug',
+        'tradedangerous.plugins.spansh_plug',
+        'tradedangerous.plugins.spansh_legality',
+        'tradedangerous.plugins.journal_plug',
+        'tradedangerous.plugins.edmc_batch_plug',
+    ],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
@@ -26,7 +33,7 @@ exe = EXE(
     a.scripts,
     [],
     exclude_binaries=True,
-    name='TradeDangerous',
+    name='TradeDangerousBetterGUI',
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
@@ -46,5 +53,5 @@ coll = COLLECT(
     strip=False,
     upx=True,
     upx_exclude=[],
-    name='TradeDangerous',
+    name='TradeDangerousBetterGUI',
 )

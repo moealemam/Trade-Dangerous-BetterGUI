@@ -8,6 +8,8 @@ from .parsing import (
     ParseArgument, MutuallyExclusiveGroup,
 )
 
+from tradedangerous import formatting
+from tradedangerous.db import legality
 from tradedangerous.formatting import RowFormat
 from tradedangerous.db.utils import age_in_days
 
@@ -157,11 +159,19 @@ def run(results, cmdenv, tdb):
                 for item_id, avg_price in tdb.session.execute(avg_sell_stmt)
             }
 
+    legal_status = None
+    if legality.has_data(tdb.session):
+        legal_status = legality.statuses(
+            tdb.session, ((origin.station_id, int(r.item_id)) for r in rows),
+        )
+
     for r in rows:
         item = tdb.item_by_id(int(r.item_id))
 
         row = ResultRow()
         row.item = item
+        if legal_status is not None:
+            row.legality = legal_status[origin.station_id, item.item_id]
 
         row.buyCr = int(r.demand_price or 0)
         row.avgBuy = avg_buying.get(item.item_id, 0)

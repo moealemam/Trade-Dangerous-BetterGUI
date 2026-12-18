@@ -23,6 +23,7 @@ def _fake_element(*, value=None):
     element.style.return_value = element
     element.props.return_value = element
     element.tooltip.return_value = element
+    element.mark.return_value = element
     element.disable.side_effect = (
         lambda: setattr(element, 'disabled', True) or element
     )
@@ -64,7 +65,14 @@ def _fake_ui():
         )
     )
     fake_ui.button = MagicMock(side_effect=lambda *_args, **_kwargs: _fake_element())
+    fake_ui.expansion = MagicMock(
+        side_effect=lambda *_args, **_kwargs: _fake_element()
+    )
+    fake_ui.linear_progress = MagicMock(
+        side_effect=lambda **_kwargs: _fake_element()
+    )
     fake_ui.space = MagicMock(side_effect=lambda: _fake_element())
+    fake_ui.element = MagicMock(side_effect=lambda _tag: _fake_element())
     return fake_ui
 
 

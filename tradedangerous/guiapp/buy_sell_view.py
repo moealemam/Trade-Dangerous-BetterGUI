@@ -6,9 +6,12 @@ from typing import Callable
 
 from nicegui import ui
 
+from . import feedback
 from .autocomplete import AutocompleteInput, build_system_autocomplete_input
+from .legality_view import LegalitySwitch
+from .name_list import NameList
 from .profiles import CommandDraft
-from .shared_draft_helpers import DraftValueHelper
+from .shared_draft_helpers import DraftValueHelper, advanced_section
 from .shared_filter_view import build_shared_filter_section
 
 class BuySellWorkspace(DraftValueHelper):
@@ -24,6 +27,7 @@ class BuySellWorkspace(DraftValueHelper):
         suggest_systems: Callable[[str], list[object]] | None = None,
         suggest_items: Callable[[str], list[object]] | None = None,
         suggest_buy_search: Callable[[str], list[object]] | None = None,
+        legality_switch: LegalitySwitch | None = None,
     ) -> None:
         self.command = command
         self.draft = draft
@@ -32,6 +36,7 @@ class BuySellWorkspace(DraftValueHelper):
         self.suggest_systems = suggest_systems
         self.suggest_items = suggest_items
         self.suggest_buy_search = suggest_buy_search
+        self.legality_switch = legality_switch
         self.buy_search_dialog = None
         self.buy_search_summary_label = None
         self.buy_search_list_host = None
@@ -42,7 +47,6 @@ class BuySellWorkspace(DraftValueHelper):
         action = 'Buy' if self.command == 'buy' else 'Sell'
         # Keep the main pane focused on the common search inputs; the dialog
         # carries the less-frequent CLI switches.
-        extended_dialog = self._build_extended_dialog()
         self.buy_search_dialog = (
             self._build_buy_search_dialog()
             if self.command == 'buy' else
@@ -52,10 +56,10 @@ class BuySellWorkspace(DraftValueHelper):
         with ui.column().classes('w-full gap-3'):
             self._build_search_section(action)
             self._build_filter_section()
-            
-            with ui.row().classes('gap-2'):
-                ui.button('Extended Options', on_click=extended_dialog.open)
-                ui.button(f'Execute {action}', on_click=self.on_execute)
+            with advanced_section(self.draft.advanced_values):
+                self._build_extended_constraint_section()
+                self._build_extended_station_section()
+                self._build_extended_output_section()
     
     def _build_search_section(self, action: str) -> None:
         with ui.card().classes('w-full'):
@@ -64,12 +68,12 @@ class BuySellWorkspace(DraftValueHelper):
             if self.command == 'buy':
                 ui.label(
                     'Use the search editor to add categories, items, or ships. '
-                    'Max data age is inherited from the left pane.'
+                    'Max data age comes from your commander details.'
                 ).classes('text-sm text-gray-600')
             else:
                 ui.label(
                     'Sell searches a single item. '
-                    'Max data age is inherited from the left pane.'
+                    'Max data age comes from your commander details.'
                 ).classes('text-sm text-gray-600')
             
             with ui.row().classes('w-full gap-3'):
@@ -149,7 +153,7 @@ class BuySellWorkspace(DraftValueHelper):
                     'near the specified system.'
                 )
                 ui.number(
-                    'Supply' if self.command == 'buy' else 'Demand',
+                    'Min supply' if self.command == 'buy' else 'Min demand',
                     value=self._number_value(
                         self.draft.main_values,
                         'supply' if self.command == 'buy' else 'demand',
@@ -161,17 +165,20 @@ class BuySellWorkspace(DraftValueHelper):
                         self.draft.main_values,
                         'supply' if self.command == 'buy' else 'demand',
                         event.value,
-                        'Supply' if self.command == 'buy' else 'Demand',
+                        'Min supply' if self.command == 'buy' else 'Min demand',
                     ),
                 ).classes('w-40').tooltip(
-                    'Limit to stations known to have at least this much '
-                    'demand.'
+                    'Only list stations with at least this many units for sale.'
+                    if self.command == 'buy' else
+                    'Only list stations that want at least this many units.'
                 )
+            if self.legality_switch is not None:
+                self.legality_switch.build()
     
     def _build_buy_search_dialog(self) -> ui.dialog:
         dialog = ui.dialog()
         with dialog, ui.card().classes('gap-3').style(
-            'min-width: 52rem; max-width: 95vw; min-height: 34rem;'
+            'width: min(52rem, 95vw); max-width: 95vw; min-height: 34rem;'
         ):
             ui.label('Edit Buy Search')
             ui.label(
@@ -322,18 +329,16 @@ class BuySellWorkspace(DraftValueHelper):
     def _on_add_buy_search(self) -> None:
         entry = self._resolve_buy_search_value(self.buy_search_candidate_text)
         if entry is None:
-            ui.notify(
+            feedback.warning(
                 'Choose a valid category, item, or ship for Buy Search.',
-                color='warning',
-            )
+)
             return
         
         entries = self._buy_search_entries()
         if any(existing.casefold() == entry.casefold() for existing in entries):
-            ui.notify(
+            feedback.warning(
                 f'{entry} is already in Search.',
-                color='warning',
-            )
+)
             return
         
         entries.append(entry)
@@ -373,28 +378,6 @@ class BuySellWorkspace(DraftValueHelper):
                         'Remove',
                         on_click=lambda idx=index: self._remove_buy_search(idx),
                     ).props('outline dense')
-    
-    def _build_extended_dialog(self) -> ui.dialog:
-        # Dialog-only switches land in advanced_values so the executor can layer
-        # them on top of the basic search fields without special cases.
-        dialog = ui.dialog()
-        with dialog:
-            with ui.card().style('min-width: 64rem; max-width: 95vw;'):
-                ui.label('Extended Options')
-                ui.label(
-                    'These are the less common Buy/Sell options. '
-                    'Leave a field blank to omit it.'
-                ).classes('text-sm text-gray-600')
-                
-                with ui.column().classes('w-full gap-5'):
-                    self._build_extended_constraint_section()
-                    self._build_extended_station_section()
-                    self._build_extended_output_section()
-                
-                with ui.row().classes('justify-end'):
-                    ui.button('Close', on_click=dialog.close)
-        
-        return dialog
     
     def _build_extended_constraint_section(self) -> None:
         with ui.column().classes('w-full gap-3'):
@@ -479,6 +462,15 @@ class BuySellWorkspace(DraftValueHelper):
     def _build_extended_station_section(self) -> None:
         with ui.column().classes('w-full gap-3'):
             ui.label('Station constraints')
+            NameList(
+                'Avoid system or station', self.draft.advanced_values, 'avoid',
+                suggest=self.suggest_systems or (lambda _text: []),
+                on_changed=self.on_changed,
+                tooltip=(
+                    'Leave these out of the results. Type System/Station for '
+                    'a single station.'
+                ),
+            ).build()
             
             with ui.row().classes('w-full gap-4'):
                 ui.checkbox(

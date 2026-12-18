@@ -26,7 +26,13 @@ class SettingsWorkspace:
         on_theme_changed: Callable[[str], None],
         on_launcher_port_changed: Callable[[int | None], None],
         on_journal_dir_changed: Callable[[str | None], None],
+        pref: Callable[[str, bool], bool] = lambda _key, default: default,
+        on_pref_changed: Callable[[str, bool], None] = lambda _key, _value: None,
+        on_allow_desktop: Callable[[], Any] = lambda: None,
     ) -> None:
+        self.pref = pref
+        self.on_pref_changed = on_pref_changed
+        self.on_allow_desktop = on_allow_desktop
         self.selected_theme = selected_theme
         self.selected_launcher_port = selected_launcher_port
         self.selected_journal_dir = selected_journal_dir
@@ -42,7 +48,7 @@ class SettingsWorkspace:
         self.advanced_dialog = ui.dialog()
         with self.advanced_dialog:
             with ui.card().classes('gap-2').style(
-                'min-width: 32rem; max-width: 90vw;'
+                'width: min(32rem, 90vw); max-width: 90vw;'
             ):
                 ui.label('Advanced Settings')
                 ui.label(
@@ -106,6 +112,46 @@ class SettingsWorkspace:
                 ui.button(
                     'Advanced Settings',
                     on_click=self.advanced_dialog.open,
+                )
+            with ui.card().classes('w-full gap-2'):
+                ui.label('When a job finishes')
+                ui.switch(
+                    'Tell me when the window is in the background, or the '
+                    'job took more than 15 seconds',
+                    value=self.pref('notify_done', True),
+                    on_change=lambda event: self.on_pref_changed(
+                        'notify_done', event.value,
+                    ),
+                ).mark('pref-notify').tooltip(
+                    'Useful when this window sits on a second monitor behind '
+                    'the game.'
+                )
+                ui.switch(
+                    'Play a short sound too',
+                    value=self.pref('sound_done', False),
+                    on_change=lambda event: self.on_pref_changed(
+                        'sound_done', event.value,
+                    ),
+                ).mark('pref-sound')
+                ui.button(
+                    'Allow desktop notifications',
+                    icon='notifications_active',
+                    on_click=self.on_allow_desktop,
+                ).props('flat no-caps').mark('allow-desktop').tooltip(
+                    'Windows asks once. Without it, the window title shows '
+                    'that a job has finished.'
+                )
+            with ui.card().classes('w-full gap-2'):
+                ui.label('Elite Dangerous')
+                ui.switch(
+                    'Follow the game',
+                    value=self.pref('live_journal', False),
+                    on_change=lambda event: self.on_pref_changed(
+                        'live_journal', event.value,
+                    ),
+                ).mark('pref-live').tooltip(
+                    'Keep your location, credits and cargo up to date from '
+                    'the journal while you play.'
                 )
     
     def _on_theme_changed(self, event: Any) -> None:

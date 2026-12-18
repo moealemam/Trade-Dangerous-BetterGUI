@@ -1,6 +1,6 @@
 """Server-process bridge for asking the native shim to open helper windows.
 
-The Open Checklist button runs in the NiceGUI server process; the pywebview
+The Start this route button runs in the NiceGUI server process; the pywebview
 window lives in a separate process. main.py wires a request channel here during
 native activation (set_checklist_window_channel); the button calls
 request_checklist_window(), which puts a request on the channel for the window

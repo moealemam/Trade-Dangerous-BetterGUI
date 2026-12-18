@@ -6,6 +6,8 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from tradedangerous.db.legality import Mode
+
     from .resolver import ResolvedEndpoint, ViaTarget
     from .run_result import ResolvedSystem
 
@@ -91,6 +93,10 @@ class RunRequest:
     # chain heading for an off-axis waypoint is not pruned by an envelope still
     # pointed at --to.
     via_targets: tuple[ViaTarget, ...] = ()
+    # Leave out goods that may not be sold at the hop's destination: 'known'
+    # for those known to be illegal, 'strict' for unknown ones too. Set at
+    # dispatch, which checks that the database has legality data at all.
+    legality: Mode | None = None
     unique: bool = False
     loop_interval: int | None = None
     routes: int = 1

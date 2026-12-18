@@ -1,5 +1,6 @@
 from __future__ import annotations
 from contextlib import contextmanager
+from dataclasses import dataclass
 import typing
 
 from rich.progress import (
@@ -13,8 +14,39 @@ from rich.progress import (
 
 
 if typing.TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Callable, Iterable
     from typing import Optional, Type  # noqa
+
+
+@dataclass(frozen=True)
+class ProgressEvent:
+    """ One progress reading, for front-ends that draw their own bars.
+        A total of None means the amount of work isn't known. """
+    label: str
+    value: float = 0
+    total: float | None = None
+    detail: str | None = None
+    detail_value: float = 0
+    detail_total: float | None = None
+
+
+# When set, every Progress reports here instead of drawing a terminal bar.
+_observer: Optional[Callable[[ProgressEvent], None]] = None
+
+
+def set_observer(observer: Optional[Callable[[ProgressEvent], None]]) -> None:
+    """ Route progress to a callback (None restores terminal bars).
+        Process-wide: meant for a worker process that runs one command. """
+    global _observer
+    _observer = observer
+
+
+class _ObservedTask:
+    """ A sub-task row tracked for an observer. """
+    def __init__(self, description: str, total: Optional[float]):
+        self.description = description
+        self.total = total
+        self.value: float = 0
 
 
 class BarStyle:
@@ -85,6 +117,16 @@ class Progress:
             :param show:      If False, disables the bar entirely.
         """
         self.show = bool(show)
+        self._observer = _observer
+        if self._observer is not None:
+            # The observer draws its own bars, whatever `show` says.
+            self.show = False
+            self.max_value = max_value
+            self.value = start
+            self.label = label or prefix or "Working..."
+            self._tasks: list[_ObservedTask] = []
+            self._report()
+            return
         if not show:
             return
         
@@ -114,6 +156,21 @@ class Progress:
         # And show the task tracker.
         self.progress.start()
     
+    def _report(self) -> None:
+        """ Send the current reading to the observer. """
+        total = self.max_value or None
+        if total is not None:
+            total = max(total, self.value)
+        task = self._tasks[-1] if self._tasks else None
+        self._observer(ProgressEvent(
+            label=self.label,
+            value=self.value,
+            total=total,
+            detail=task.description if task else None,
+            detail_value=task.value if task else 0,
+            detail_total=task.total if task else None,
+        ))
+    
     def __enter__(self):
         """ Context manager.
             
@@ -141,6 +198,15 @@ class Progress:
         :param description: If set, replaces the task description.
         :param progress: Instead of increasing by value, set the absolute progress to this.
         """
+        if self._observer is not None:
+            if description:
+                self.label = description
+            if value:
+                self.value += value
+            elif progress is not None:
+                self.value = progress
+            self._report()
+            return
         if not self.show:
             return
         if description:
@@ -180,6 +246,13 @@ class Progress:
     
     @contextmanager
     def sub_task(self, description: str, max_value: Optional[int] = None, width: int = 25):
+        if self._observer is not None:
+            observed = self.open_subtask(description, max_value)
+            try:
+                yield observed
+            finally:
+                self.close_subtask(observed)
+            return
         if not self.show:
             yield
             return
@@ -190,6 +263,13 @@ class Progress:
             self.progress.remove_task(task)
     
     def update_task(self, task: TaskID, advance: float | int, description: Optional[str] = None):
+        if self._observer is not None:
+            if task is not None:
+                task.value += advance
+                if description:
+                    task.description = description
+                self._report()
+            return
         if self.show:
             self.progress.update(task, advance=advance, description=description)
 
@@ -201,11 +281,20 @@ class Progress:
         when the bar is disabled, so the paired update_task / close_subtask
         calls stay safe no-ops.
         """
+        if self._observer is not None:
+            observed = _ObservedTask(description, max_value)
+            self._tasks.append(observed)
+            self._report()
+            return observed
         if not self.show:
             return None
         return self.progress.add_task(description, total=max_value, start=True)
 
     def close_subtask(self, task: Optional[TaskID]) -> None:
         """Remove a sub-task row opened with open_subtask."""
+        if self._observer is not None:
+            if task in self._tasks:
+                self._tasks.remove(task)
+            return
         if self.show and task is not None:
             self.progress.remove_task(task)

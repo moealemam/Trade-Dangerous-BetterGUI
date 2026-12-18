@@ -12,14 +12,18 @@ from rich.console import Console
 from tradedangerous import commands, tradeexcept
 from tradedangerous.commands import exceptions as cmd_exceptions
 
+from .import_sources import DEFAULT_SOURCE, selected_source, source_argv
 from .td_backend import build_backend
 
 EDDBLINK_OPTION_ORDER: tuple[str, ...] = (
     # Keep the option order stable so diagnostics and reproduced commands are
     # easy to compare with the old CLI usage.
+    # Must match eddblink's pluginOptions: an unknown -O value makes the
+    # plugin reject the whole import (checked by test_gui_cli_parity).
     'all',
     'clean',
     'force',
+    'skipvend',
     'solo',
     'purge',
     'optimize',
@@ -27,11 +31,9 @@ EDDBLINK_OPTION_ORDER: tuple[str, ...] = (
     'units',
     'item',
     'ship',
-    'upgrade',
     'system',
     'station',
     'shipvend',
-    'upvend',
     'listings',
 )
 
@@ -76,10 +78,16 @@ def build_import_argv(
     *,
     resolved: dict[str, Any],
     append_option: Callable[[list[str], str, Any], None],
+    append_flag: Callable[[list[str], str, Any], None] = (
+        lambda argv, option, enabled: argv.append(option) if enabled else None
+    ),
 ) -> list[str]:
-    """Map the import workspace draft onto the eddblink import command line."""
-    
+    """Map the import workspace draft onto the import command line."""
+
     argv = ['tradegui.py', 'import']
+    source = selected_source(resolved)
+    if source.source_id != DEFAULT_SOURCE:
+        return argv + source_argv(source, resolved, append_option, append_flag)
     append_option(argv, '-P', 'eddblink')
     
     for option in EDDBLINK_OPTION_ORDER:
@@ -98,6 +106,9 @@ def execute_import_command(
     
     try:
         cmdenv = commands.CommandIndex().parse(list(argv))
+        journal_dir = getattr(request, 'journal_dir', None)
+        if journal_dir:
+            cmdenv.journal_path = journal_dir
         if monitor is None:
             diagnostics_console = Console(
                 file=diagnostics_stream,

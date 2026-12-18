@@ -148,6 +148,9 @@ class GuiStore:
     profiles: list[ShipProfile] = field(default_factory=list)
     drafts: dict[str, CommandDraft] = field(default_factory=dict)
     layout: dict[str, Any] = field(default_factory=dict)
+    # Where the commander is, from the journal or set by hand.
+    location_system: str | None = None
+    location_station: str | None = None
     
     @classmethod
     def default(cls) -> 'GuiStore':
@@ -185,6 +188,8 @@ class GuiStore:
                 for command, draft in dict(data.get('drafts') or {}).items()
             },
             layout=dict(data.get('layout') or {}),
+            location_system=(data.get('location_system') or None),
+            location_station=(data.get('location_station') or None),
         )
         store.ensure_defaults()
         return store
@@ -204,6 +209,8 @@ class GuiStore:
                 for command, draft in self.drafts.items()
             },
             'layout': dict(self.layout),
+            'location_system': self.location_system,
+            'location_station': self.location_station,
         }
     
     def ensure_defaults(self) -> None:
@@ -224,7 +231,7 @@ class GuiStore:
             self.selected_command = 'run'
         
         if (
-            self.selected_command != 'settings'
+            self.selected_command not in ('settings', 'home')
             and self.selected_command not in self.drafts
         ):
             self.drafts[self.selected_command] = CommandDraft()
@@ -240,6 +247,16 @@ class GuiStore:
                 and run_draft.context_overrides.get('insurance') in (None, '')
             ):
                 run_draft.context_overrides['insurance'] = legacy_insurance
+            # Min supply and Min demand moved from Extended Options to Run's
+            # main form. Advanced values win when a command is built, so one
+            # left behind would silently override the visible field.
+            for key in ('supply', 'demand'):
+                legacy = run_draft.advanced_values.pop(key, None)
+                if (
+                    legacy not in (None, '')
+                    and run_draft.main_values.get(key) in (None, '')
+                ):
+                    run_draft.main_values[key] = legacy
     
     def get_profile(self, profile_id: str | None) -> ShipProfile | None:
         if profile_id is None:

@@ -505,7 +505,7 @@ class EliteGame:
         # Collect journal events.
         for event in self.journal:
             match event.get("event"):
-                case "Location" | "FSJump" | "CarrierJump":
+                case "Location" | "FSDJump" | "FSJump" | "CarrierJump":
                     status.star_system = event.get("StarSystem") or status.star_system  # incase it's empty
                     status.system_address = event.get("SystemAddress", status.system_address)
                     status.docked = event.get("Docked", status.docked)

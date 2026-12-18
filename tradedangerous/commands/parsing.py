@@ -223,6 +223,21 @@ class SettlementArgument(int):
         }
 
 
+class LegalOnlySwitch(SwitchArgument):
+    switches = ['--legal-only']
+    dest = 'legalOnly'
+    help = (
+        'Leave out trades that are known to be illegal at the station buying '
+        'the goods. Needs legality data: import -P spansh -O legality.'
+    )
+
+
+class LegalStrictSwitch(SwitchArgument):
+    switches = ['--legal-strict']
+    dest = 'legalStrict'
+    help = 'Like --legal-only, but also leave out stations whose rules are unknown.'
+
+
 __tdParserHelpers = {
     'credits': CreditParser,
     'padsize': PadSizeArgument.PadSizeParser,

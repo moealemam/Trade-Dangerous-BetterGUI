@@ -20,6 +20,11 @@ from tradedangerous.db.station_types import (
 from tradedangerous.db.utils import age_in_days
 from tradedangerous.formatting import RowFormat, ColumnFormat, max_len
 
+# Busy neighbourhoods (e.g. around Sol) hold thousands of stations, more than a
+# database allows as bind parameters in one IN-list. Query in chunks of this
+# size, matching buy/sell/nav/olddata.
+IN_CLAUSE_CHUNK = 900
+
 
 ######################################################################
 # Parser config
@@ -153,10 +158,8 @@ def run(results, cmdenv, tdb):
         wantRepair = cmdenv.repair
 
         system_ids = [s.system_id for s in distances]
-        q = (
-            tdb.session.query(orm.Station)
-            .filter(orm.Station.system_id.in_(system_ids))
-        )
+        # The system IN-list is added per chunk below, after the filters.
+        q = tdb.session.query(orm.Station)
 
         if wantBlackMarket:
             q = q.filter(orm.Station.blackmarket == 'Y')
@@ -220,29 +223,34 @@ def run(results, cmdenv, tdb):
                 )
             )
 
-        all_stns = q.all()
+        all_stns = []
+        for start in range(0, len(system_ids), IN_CLAUSE_CHUNK):
+            chunk = system_ids[start:start + IN_CLAUSE_CHUNK]
+            all_stns.extend(q.filter(orm.Station.system_id.in_(chunk)).all())
 
         # Fetch age/count per station when needed for display or --age filtering.
         need_age = bool(maxAge) or bool(showStations)
         age_by_stn: dict[int, tuple] = {}
         if need_age and all_stns:
             stn_ids = [s.station_id for s in all_stns]
-            age_rows = (
-                tdb.session.query(
-                    orm.StationItem.station_id,
-                    func.count().label('item_count'),
-                    func.avg(
-                        age_in_days(tdb.session, orm.StationItem.modified)
-                    ).label('data_age'),
+            for start in range(0, len(stn_ids), IN_CLAUSE_CHUNK):
+                chunk = stn_ids[start:start + IN_CLAUSE_CHUNK]
+                age_rows = (
+                    tdb.session.query(
+                        orm.StationItem.station_id,
+                        func.count().label('item_count'),
+                        func.avg(
+                            age_in_days(tdb.session, orm.StationItem.modified)
+                        ).label('data_age'),
+                    )
+                    .filter(orm.StationItem.station_id.in_(chunk))
+                    .group_by(orm.StationItem.station_id)
+                    .all()
                 )
-                .filter(orm.StationItem.station_id.in_(stn_ids))
-                .group_by(orm.StationItem.station_id)
-                .all()
-            )
-            age_by_stn = {
-                row.station_id: (row.data_age, row.item_count)
-                for row in age_rows
-            }
+                age_by_stn.update(
+                    (row.station_id, (row.data_age, row.item_count))
+                    for row in age_rows
+                )
 
         for stn in all_stns:
             data_age, item_count = age_by_stn.get(stn.station_id, (None, 0))

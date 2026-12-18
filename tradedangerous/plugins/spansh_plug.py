@@ -39,9 +39,10 @@ import urllib.request
 
 # Framework modules
 from tradedangerous import plugins, csvexport  # provided by project
+from tradedangerous.plugins import spansh_legality
 
 # DB helpers (dialect specifics live here)
-from tradedangerous.db import utils as db_utils
+from tradedangerous.db import legality, utils as db_utils
 from tradedangerous.db.lifecycle import ensure_fresh_db, reset_db
 from tradedangerous.db.locks import station_advisory_lock
 from tradedangerous.db.station_types import (
@@ -93,6 +94,9 @@ class ImportPlugin(plugins.ImportPluginBase):
         "edcd_commodity": "Override URL or local path for EDCD commodity.csv.",
         "edcd_shipyard": "Override URL or local path for EDCD shipyard.csv.",
         "edcd_rares": "Override URL or local path for EDCD rare_commodity.csv.",
+        "legality": "Only import what each station prohibits; prices and everything else stay as they are. "
+                    "Streams the dump without storing it. Also takes url or file.",
+        "recent": "With legality: read only the systems that changed in the last day (a much smaller download).",
         "skip_galaxy": "Skip the galaxy_stations.json bulk import; run EDCD enrichment and export only.",
         # --- Extra Debug Options
         "only_system": "Process only the system with this name or id64; still stream the real file.",
@@ -119,7 +123,8 @@ class ImportPlugin(plugins.ImportPluginBase):
         self.tdb = tdb
         self.tdenv = cmdenv
         self.session = None
-        
+        self._failed = False
+
         # Paths (data/tmp) from env/config; fall back defensively
         self.data_dir = Path(getattr(self.tdenv, "dataDir", getattr(self.tdb, "dataDir", "data"))).resolve()
         self.tmp_dir = Path(getattr(self.tdenv, "tmpDir", getattr(self.tdb, "tmpDir", "tmp"))).resolve()
@@ -860,8 +865,25 @@ class ImportPlugin(plugins.ImportPluginBase):
     #
     def run(self) -> bool:
         """
+        Run the import asked for. Always returns False to suppress the default flow.
+        """
+        if self.getOption("legality"):
+            spansh_legality.import_legality(
+                self.tdb, self.tdenv,
+                self.getOption("file") or self.getOption("url") or (
+                    spansh_legality.RECENT_URL if self.getOption("recent")
+                    else spansh_legality.FULL_URL
+                ),
+            )
+            return False
+        self._run_import()
+        if self._failed:
+            raise plugins.PluginException("The Spansh import did not finish; the messages above say why.")
+        return False
+
+    def _run_import(self) -> bool:
+        """
         Full orchestrator: acquisition → bootstrap → EDCD preload → import → rare enrichment → export.
-        Returns False to keep default flow suppressed.
         """
         started = time.time()
         
@@ -891,7 +913,8 @@ class ImportPlugin(plugins.ImportPluginBase):
                 db_path = Path(self.tdb.engine.url.database or (data_dir / "TradeDangerous.db"))  # SQLite only
                 self._print("No valid DB detected — creating full schema…")
                 reset_db(self.tdb.engine, db_path=db_path)
-        
+            legality.ensure_schema(self.tdb.engine)
+
         except Exception as e:
             self._error(f"Database bootstrap failed: {e!r}")
             return False
@@ -1013,6 +1036,7 @@ class ImportPlugin(plugins.ImportPluginBase):
         # Final commit for import phase
         try:
             self.session.commit()
+            legality.restore(self.session)
         except Exception as e:
             self._warn(f"Commit failed at end of import; rolling back. Cause: {e!r}")
             self.session.rollback()
@@ -1160,6 +1184,9 @@ class ImportPlugin(plugins.ImportPluginBase):
             except Exception:
                 pass
         
+        monitor = getattr(self.tdenv, "import_monitor", None)
+        if monitor is not None:
+            monitor.set_parent_progress(None, None, None)
         if getattr(self, "_listener_mode", False):
             elapsed = self._format_hms(time.time() - start)
             self._print(f"[Spansh] Download done: {downloaded:,} bytes in {elapsed}")
@@ -1174,7 +1201,10 @@ class ImportPlugin(plugins.ImportPluginBase):
         if now - self._last_progress_time < (0.5 if self._debug_level < 1 else 0.2):
             return
         self._last_progress_time = now
-        
+        monitor = getattr(self.tdenv, "import_monitor", None)
+        if monitor is not None:
+            monitor.set_parent_progress(f"{label} (MB)", downloaded // 1048576, total // 1048576 or None)
+
         # Very minimal progress line; we avoid big TQDM bars here.
         rate = downloaded / max(now - start, 0.001)
         if total:
@@ -1289,6 +1319,8 @@ class ImportPlugin(plugins.ImportPluginBase):
         except Exception:
             json_ts = datetime.utcfromtimestamp(0)
         
+        item_names = legality.ItemNames(self.session)
+
         seen_station_ids: set[int] = set()
         force_baseline = bool(self.getOption("force_baseline"))
         
@@ -1454,6 +1486,7 @@ class ImportPlugin(plugins.ImportPluginBase):
                             })
                         
                         if item_rows:
+                            item_names.learn((r["name"], r["item_id"]) for r in item_rows)
                             item_rows.sort(key=lambda r: int(r["item_id"]))
                             if db_utils.is_sqlite(self.session):
                                 db_utils.sqlite_upsert_simple(
@@ -1572,6 +1605,15 @@ class ImportPlugin(plugins.ImportPluginBase):
                                         else:
                                             stats["market_stations"] += 1
                                     
+                                    # ----------------------------
+                                    # Prohibited goods (an empty list is news too: nothing is illegal)
+                                    # ----------------------------
+                                    prohibited = (st.get("market") or {}).get("prohibitedCommodities")
+                                    if isinstance(prohibited, list) and mkt_fresh and mkt_ts:
+                                        legality.store(self.session, [legality.StationRules(
+                                            station_id, mkt_ts, item_names.match(prohibited),
+                                        )])
+
                                     # Explicit per-station commit for backend-agnostic bounded transaction scope.
                                     try:
                                         self.session.commit()
@@ -1613,7 +1655,10 @@ class ImportPlugin(plugins.ImportPluginBase):
                     )
         except Exception as e:
             self._warn(f"Absent-station cleanup skipped due to error: {e!r}")
-        
+
+        if item_names.unmatched:
+            self._print(f"Prohibited goods not in the item list: {item_names.unmatched_text()}")
+
         return stats
     
 
@@ -2473,6 +2518,11 @@ class ImportPlugin(plugins.ImportPluginBase):
         Live status line for TTY; plain prints for non-TTY.
         IMPORTANT: only truncate when TTY so logs are not cut off.
         """
+        monitor = getattr(self.tdenv, "import_monitor", None)
+        if monitor is not None:
+            # The GUI shows this in place; as log lines it would bury the log.
+            monitor.set_status(msg)
+            return
         try:
             if getattr(self, "_listener_mode", False):
                 self._print(msg)
@@ -2511,6 +2561,7 @@ class ImportPlugin(plugins.ImportPluginBase):
             self._print(f"WARNING: {msg}")
     
     def _error(self, msg: str):
+        self._failed = True
         self._print(f"ERROR: {msg}")
     
     def _safe_close_session(self):

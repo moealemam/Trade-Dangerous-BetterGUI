@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 from pathlib import Path
+import sys
 from typing import Iterable, List, Tuple, Optional, Dict
 
 from sqlalchemy import inspect, text
 from sqlalchemy.engine import Engine
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.schema import MetaData
 
 
@@ -165,7 +167,17 @@ def reset_db(engine: Engine, *, db_path: Path, sql_path: Optional[Path] = None) 
     (No path deduction is attempted here beyond optional SQL discovery.)
     
     Returns a short action string for logs/tests.
+
+    What stations prohibit is saved first: no rebuild source carries it. The
+    importer brings it back (legality.restore) once the stations are loaded.
     """
+    from tradedangerous.db import legality  # orm_models need not load for checks
+    try:
+        legality.backup(engine)
+    except SQLAlchemyError as e:
+        # A reset is also how a broken database gets fixed, so carry on.
+        print(f"Could not save station legality before the reset: {e}", file=sys.stderr)
+
     dialect = engine.dialect.name.lower()
     
     if dialect == "sqlite":

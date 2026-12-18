@@ -6,9 +6,11 @@ from typing import Any, Callable
 
 from nicegui import ui
 
+from . import feedback
 from .autocomplete import AutocompleteInput, build_system_autocomplete_input
+from .legality_view import LegalitySwitch
 from .profiles import CommandDraft, DataMode
-from .shared_draft_helpers import DraftValueHelper
+from .shared_draft_helpers import DraftValueHelper, advanced_section
 from .shared_filter_view import build_shared_filter_section
 
 _MISSING_SYSTEM_MESSAGE = 'System "{system_name}" not found.'
@@ -48,6 +50,7 @@ class RunWorkspace(DraftValueHelper):
         resolve_system: Callable[[str], object | None] | None = None,
         data_mode: DataMode | None = None,
         database_search_failed: Callable[[], bool] | None = None,
+        legality_switch: LegalitySwitch | None = None,
     ) -> None:
         self.draft = draft
         self.on_changed = on_changed
@@ -59,6 +62,7 @@ class RunWorkspace(DraftValueHelper):
         self.resolve_system = resolve_system
         self.data_mode = data_mode
         self.database_search_failed = database_search_failed
+        self.legality_switch = legality_switch
         self.selected_start_system_id: int | None = None
         self.selected_end_system_id: int | None = None
         self.missing_start_system_name: str | None = None
@@ -91,23 +95,13 @@ class RunWorkspace(DraftValueHelper):
         # most common overrides; niche knobs live in the extended dialog.
         self.run_via_dialog = self._build_via_editor_dialog()
         self.run_avoid_dialog = self._build_avoid_editor_dialog()
-        extended_dialog = self._build_extended_dialog()
 
         with ui.column().classes('w-full gap-3'):
-            ui.label(
-                'Leave a field empty to use the values from Commander '
-                'Details. Use copy from profile to fill these fields with '
-                'your current Commander Details and ship values.'
-            ).classes('text-sm text-gray-600')
-
             self._build_route_section()
             self._build_override_section()
             self._build_filter_section()
 
-            with ui.row().classes('gap-2'):
-                ui.button('Copy from profile', on_click=self.on_copy_from_profile)
-                ui.button('Extended Options', on_click=extended_dialog.open)
-                ui.button('Execute Run', on_click=self.on_execute)
+            self._build_advanced_section()
 
     def _normalize_run_state(self) -> None:
         start_system, _start_station = self._normalize_station_pair_value(
@@ -647,7 +641,7 @@ class RunWorkspace(DraftValueHelper):
                 'Use either Direct or Hops.'
             ).classes('text-sm text-gray-600')
 
-            with ui.grid(columns=3).classes('w-full gap-3'):
+            with ui.element('div').classes('td-route-grid'):
                 self._build_route_station_pair(
                     system_label='From System',
                     station_label='From Station',
@@ -661,8 +655,6 @@ class RunWorkspace(DraftValueHelper):
                     system_tooltip='System containing your starting station.',
                     station_tooltip='Station you are starting from.',
                 )
-
-                ui.element('div')
 
                 self._build_route_station_pair(
                     system_label='To System',
@@ -728,6 +720,46 @@ class RunWorkspace(DraftValueHelper):
                 ).classes('w-40').tooltip(
                     'Maximum number of jumps (system-to-system) per hop.'
                 )
+                ui.number(
+                    'Min supply',
+                    value=self._number_value(
+                        self.draft.main_values,
+                        'supply',
+                    ),
+                    min=0,
+                    step=1,
+                    precision=0,
+                    on_change=lambda event: self._set_int(
+                        self.draft.main_values,
+                        'supply',
+                        event.value,
+                        'Min supply',
+                    ),
+                ).classes('w-32').tooltip(
+                    'Only buy items the seller has at least this many units '
+                    'of.'
+                )
+                ui.number(
+                    'Min demand',
+                    value=self._number_value(
+                        self.draft.main_values,
+                        'demand',
+                    ),
+                    min=0,
+                    step=1,
+                    precision=0,
+                    on_change=lambda event: self._set_int(
+                        self.draft.main_values,
+                        'demand',
+                        event.value,
+                        'Min demand',
+                    ),
+                ).classes('w-32').tooltip(
+                    'Only sell where the buyer wants at least this many '
+                    'units.'
+                )
+                if self.legality_switch is not None:
+                    self.legality_switch.build()
                 with ui.row().classes('items-center gap-4 pl-2'):
                     ui.checkbox(
                         'Direct',
@@ -775,7 +807,7 @@ class RunWorkspace(DraftValueHelper):
     def _build_via_editor_dialog(self) -> ui.dialog:
         dialog = ui.dialog()
         with dialog, ui.card().classes('gap-3').style(
-            'min-width: 56rem; max-width: 95vw; min-height: 34rem;'
+            'width: min(56rem, 95vw); max-width: 95vw; min-height: 34rem;'
         ):
             ui.label('Edit Via Waypoints')
             ui.label(
@@ -916,26 +948,23 @@ class RunWorkspace(DraftValueHelper):
             self.run_via_candidate_system_text
         )
         if system_name is None:
-            ui.notify(
+            feedback.warning(
                 'Choose a valid system for Via.',
-                color='warning',
-            )
+)
             return
         station_text = self.run_via_candidate_station_text.strip()
         station_name = self._resolve_run_via_station_name(station_text)
         if station_text and station_name is None:
-            ui.notify(
+            feedback.warning(
                 'Choose a valid station for Via.',
-                color='warning',
-            )
+)
             return
         entry = f'{system_name}/{station_name}' if station_name else system_name
         entries = self._run_via_entries()
         if any(existing.casefold() == entry.casefold() for existing in entries):
-            ui.notify(
+            feedback.warning(
                 f'{entry} is already in Via.',
-                color='warning',
-            )
+)
             return
         entries.append(entry)
         self._set_run_via_entries(entries)
@@ -1115,7 +1144,7 @@ class RunWorkspace(DraftValueHelper):
     def _build_avoid_editor_dialog(self) -> ui.dialog:
         dialog = ui.dialog()
         with dialog, ui.card().classes('gap-3').style(
-            'min-width: 56rem; max-width: 95vw; min-height: 34rem;'
+            'width: min(56rem, 95vw); max-width: 95vw; min-height: 34rem;'
         ):
             ui.label('Edit Avoid Entries')
             ui.label(
@@ -1181,10 +1210,9 @@ class RunWorkspace(DraftValueHelper):
             self.run_avoid_candidate_value_text
         )
         if kind is None or value_name is None:
-            ui.notify(
+            feedback.warning(
                 'Choose a valid system or item for Avoid.',
-                color='warning',
-            )
+)
             return
         self.run_avoid_candidate_kind = kind
         self.run_avoid_selected_system_id = system_id
@@ -1194,18 +1222,16 @@ class RunWorkspace(DraftValueHelper):
             station_text = self.run_avoid_candidate_station_text.strip()
             station_name = self._resolve_run_avoid_station_name(station_text)
             if station_text and station_name is None:
-                ui.notify(
+                feedback.warning(
                     'Choose a valid station for Avoid.',
-                    color='warning',
-                )
+)
                 return
             entry = f'{value_name}/{station_name}' if station_name else value_name
         entries = self._run_avoid_entries()
         if any(existing.casefold() == entry.casefold() for existing in entries):
-            ui.notify(
+            feedback.warning(
                 f'{entry} is already in Avoid.',
-                color='warning',
-            )
+)
             return
         entries.append(entry)
         self._set_run_avoid_entries(entries)
@@ -1232,9 +1258,11 @@ class RunWorkspace(DraftValueHelper):
         with ui.card().classes('w-full'):
             ui.label('Run Overrides')
             ui.label(
-                'These override ship/global baseline values for this run only. '
-                'Clear a field to return to inherited behaviour.'
+                'Leave these empty to use your ship and commander details.'
             ).classes('text-sm text-gray-600')
+            ui.button(
+                'Copy from profile', on_click=self.on_copy_from_profile,
+            ).props('flat dense no-caps')
 
             with ui.row().classes('w-full gap-3'):
                 ui.number(
@@ -1355,27 +1383,13 @@ class RunWorkspace(DraftValueHelper):
             extra_builder=build_run_extra_filters,
         )
 
-    def _build_extended_dialog(self) -> ui.dialog:
-        # Everything in this dialog writes to advanced_values so uncommon run
-        # switches stay distinct from the route and override fields above.
-        dialog = ui.dialog()
-        with dialog:
-            with ui.card().style('min-width: 72rem; max-width: 95vw;'):
-                ui.label('Extended Options')
-                ui.label(
-                    'These are the less common run options. '
-                    'Leave a field blank to omit it.'
-                ).classes('text-sm text-gray-600')
-
-                with ui.column().classes('w-full gap-5'):
-                    self._build_extended_routing_section()
-                    self._build_extended_market_section()
-                    self._build_extended_trade_section()
-
-                with ui.row().classes('justify-end'):
-                    ui.button('Close', on_click=dialog.close)
-
-        return dialog
+    def _build_advanced_section(self) -> None:
+        # Everything here writes to advanced_values so uncommon run switches
+        # stay distinct from the route and override fields above.
+        with advanced_section(self.draft.advanced_values):
+            self._build_extended_routing_section()
+            self._build_extended_market_section()
+            self._build_extended_trade_section()
 
     def _build_extended_routing_section(self) -> None:
         with ui.column().classes('w-full gap-3'):
@@ -1581,44 +1595,6 @@ class RunWorkspace(DraftValueHelper):
                     ),
                 ).classes('w-32').tooltip(
                     'Maximum number of routes to show. Default: 1.'
-                )
-                ui.number(
-                    'Supply',
-                    value=self._number_value(
-                        self.draft.advanced_values,
-                        'supply',
-                    ),
-                    min=0,
-                    step=1,
-                    precision=0,
-                    on_change=lambda event: self._set_int(
-                        self.draft.advanced_values,
-                        'supply',
-                        event.value,
-                        'Supply',
-                    ),
-                ).classes('w-32').tooltip(
-                    'Only considers items which have at least this many '
-                    'units.'
-                )
-                ui.number(
-                    'Demand',
-                    value=self._number_value(
-                        self.draft.advanced_values,
-                        'demand',
-                    ),
-                    min=0,
-                    step=1,
-                    precision=0,
-                    on_change=lambda event: self._set_int(
-                        self.draft.advanced_values,
-                        'demand',
-                        event.value,
-                        'Demand',
-                    ),
-                ).classes('w-32').tooltip(
-                    'Only considers items which have at least this much '
-                    'demand.'
                 )
                 ui.number(
                     'LS max',

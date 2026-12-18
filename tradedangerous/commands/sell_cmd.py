@@ -4,7 +4,7 @@ import math
 from sqlalchemy import text
 from sqlalchemy.orm import joinedload
 
-from tradedangerous.db import orm_models as orm
+from tradedangerous.db import legality, orm_models as orm
 from tradedangerous.db.station_types import (
     fleet_carrier_state, settlement_state,
 )
@@ -14,8 +14,10 @@ from tradedangerous import formatting
 
 from .commandenv import Needs, ResultRow
 from .exceptions import CommandLineError, NoDataError
+from .legality import excluded_text, requested_mode
 from .parsing import (
     AvoidPlacesArgument, BlackMarketSwitch, FleetCarrierArgument,
+    LegalOnlySwitch, LegalStrictSwitch,
     SettlementArgument, PadSizeArgument, ParseArgument, PlanetaryArgument,
 )
 
@@ -81,6 +83,8 @@ switches = [
     FleetCarrierArgument(),
     SettlementArgument(),
     BlackMarketSwitch(),
+    LegalOnlySwitch(),
+    LegalStrictSwitch(),
     ParseArgument('--limit',
         help='Maximum number of results to list.',
         default=None,
@@ -247,6 +251,14 @@ def run(results, cmdenv, tdb):
         )
         station_by_id.update({s.station_id: s for s in _stations})
 
+    legal_mode = requested_mode(cmdenv, tdb.session)
+    results.summary.excluded = 0
+    legal_status = None
+    if legality.has_data(tdb.session):
+        legal_status = legality.statuses(
+            tdb.session, ((station_id, item.item_id) for station_id in station_ids),
+        )
+
     for (stationID, priceCr, demand, data_age) in raw_rows:
         station = station_by_id.get(stationID)
         if station is None:
@@ -273,19 +285,30 @@ def run(results, cmdenv, tdb):
             if distance > maxLy:
                 continue
             row.dist = distance
+        if legal_status is not None:
+            row.legality = legal_status[stationID, item.item_id]
+            if legal_mode and (
+                row.legality == 'illegal'
+                or legal_mode == 'strict' and row.legality == 'unknown'
+            ):
+                results.summary.excluded += 1
+                continue
         row.price = priceCr
         row.demand = demand
         row.age = f"{data_age:7.2f}" if data_age is not None else "-"
         results.rows.append(row)
 
     if not results.rows:
+        hint = ""
+        if results.summary.excluded:
+            hint = f" ({excluded_text(results.summary.excluded, cmdenv)})"
         if nearSystem:
             raise NoDataError(
-                "No buyers for {} found within {:.0f}ly of {}".format(
-                    item.name, maxLy, nearSystem.name
+                "No buyers for {} found within {:.0f}ly of {}{}".format(
+                    item.name, maxLy, nearSystem.name, hint
                 )
             )
-        raise NoDataError("No buyers for {} found".format(item.name))
+        raise NoDataError("No buyers for {} found{}".format(item.name, hint))
 
     results.summary.sort = "Price"
     results.rows.sort(key=lambda result: result.demand, reverse=True)
@@ -333,6 +356,9 @@ def render(results, cmdenv, tdb):
             key=lambda row: formatting.fleetStates[_fleet_state(row.station)])
     stnRowFmt.addColumn("Stl", '>', '3',
             key=lambda row: formatting.settlementStates[_settlement_state(row.station)])
+    if any(hasattr(row, 'legality') for row in results.rows):
+        stnRowFmt.addColumn("Legal", '>', 5,
+                key=lambda row: formatting.legalStates[row.legality])
 
     if not cmdenv.quiet:
         heading, underline = stnRowFmt.heading()
@@ -340,6 +366,9 @@ def render(results, cmdenv, tdb):
 
     for row in results.rows:
         print(stnRowFmt.format(row))
+
+    if results.summary.excluded and not cmdenv.quiet:
+        print(excluded_text(results.summary.excluded, cmdenv))
 
     if cmdenv.detail:
         print("{:{lnl}} {:>10n}".format(

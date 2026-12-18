@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Literal
 
@@ -10,8 +11,12 @@ from sqlalchemy import func
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from tradedangerous.db import get_session_factory, make_engine_from_config
-from tradedangerous.db.orm_models import Category, Item, Ship, Station, System
+from tradedangerous.db import (
+    get_session_factory, legality, make_engine_from_config,
+)
+from tradedangerous.db.orm_models import (
+    Category, Item, Ship, Station, StationItem, System,
+)
 from tradedangerous.db.paths import resolve_db_config_path
 
 class GuiSearchDatabaseError(RuntimeError):
@@ -52,6 +57,21 @@ class GuiSearchService:
         self.engine = make_engine_from_config(str(resolved_cfg))
         self._session_factory = get_session_factory(self.engine)
     
+    def latest_market_update(self) -> datetime | None:
+        """When the newest market price was recorded (UTC), if there is one."""
+        with _database_session(self._session_factory) as session:
+            value = session.query(func.max(StationItem.modified)).scalar()
+        if not value:
+            return None
+        if not isinstance(value, datetime):
+            value = datetime.fromisoformat(str(value))
+        return value.replace(tzinfo=None)
+    
+    def legality_coverage(self) -> legality.Coverage:
+        """How many stations' prohibited goods are known, and how recently."""
+        with _database_session(self._session_factory) as session:
+            return legality.coverage(session)
+
     def suggest_systems(
         self,
         text: str,

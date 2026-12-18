@@ -3,8 +3,9 @@ from typing import Callable
 from nicegui import ui
 
 from .autocomplete import AutocompleteInput, build_system_autocomplete_input
+from .legality_view import LegalitySwitch
 from .profiles import CommandDraft
-from .shared_draft_helpers import DraftValueHelper
+from .shared_draft_helpers import DraftValueHelper, advanced_section
 from .shared_filter_view import build_shared_filter_section
 
 class TradeWorkspace(DraftValueHelper):
@@ -19,6 +20,7 @@ class TradeWorkspace(DraftValueHelper):
         suggest_systems: Callable[[str], list[object]] | None = None,
         suggest_stations: Callable[..., list[object]] | None = None,
         resolve_system: Callable[[str], object | None] | None = None,
+        legality_switch: LegalitySwitch | None = None,
     ) -> None:
         self.draft = draft
         self.on_changed = on_changed
@@ -26,6 +28,7 @@ class TradeWorkspace(DraftValueHelper):
         self.suggest_systems = suggest_systems
         self.suggest_stations = suggest_stations
         self.resolve_system = resolve_system
+        self.legality_switch = legality_switch
         self.selected_origin_system_id: int | None = None
         self.selected_dest_system_id: int | None = None
         # Controls that --local makes meaningless (origin station, destination
@@ -38,9 +41,6 @@ class TradeWorkspace(DraftValueHelper):
         with ui.column().classes('w-full gap-3'):
             self._build_route_section()
             self._build_constraint_section()
-            
-            with ui.row().classes('gap-2'):
-                ui.button('Execute Direct', on_click=self.on_execute)
         
         # Reflect a persisted Local choice on first render: disable the
         # endpoints --local ignores while leaving their draft values intact.
@@ -459,7 +459,7 @@ class TradeWorkspace(DraftValueHelper):
                     'Specify the minimum gain per ton of cargo.'
                 )
                 ui.number(
-                    'Supply',
+                    'Min supply',
                     value=self._number_value(self.draft.main_values, 'supply'),
                     min=0,
                     step=1,
@@ -468,14 +468,14 @@ class TradeWorkspace(DraftValueHelper):
                         self.draft.main_values,
                         'supply',
                         event.value,
-                        'Supply',
+                        'Min supply',
                     ),
                 ).classes('w-32').tooltip(
                     'Requires at least this many units available at the '
                     'seller.'
                 )
                 ui.number(
-                    'Demand',
+                    'Min demand',
                     value=self._number_value(self.draft.main_values, 'demand'),
                     min=0,
                     step=1,
@@ -484,7 +484,7 @@ class TradeWorkspace(DraftValueHelper):
                         self.draft.main_values,
                         'demand',
                         event.value,
-                        'Demand',
+                        'Min demand',
                     ),
                 ).classes('w-32').tooltip(
                     'Requires at least this many units of demand at the buyer.'
@@ -504,7 +504,9 @@ class TradeWorkspace(DraftValueHelper):
                 ).classes('w-32').tooltip(
                     'Limit output to the first N results.'
                 )
-            
+
+            if self.legality_switch is not None:
+                self.legality_switch.build()
             with ui.row().classes('w-full items-center gap-4'):
                 ui.select(
                     {
@@ -577,15 +579,13 @@ class LocalWorkspace(DraftValueHelper):
         with ui.column().classes('w-full gap-3'):
             self._build_search_section()
             self._build_filter_section()
-            with ui.row().classes('gap-2'):
-                ui.button('Execute Local', on_click=self.on_execute)
     
     def _build_search_section(self) -> None:
         with ui.card().classes('w-full'):
             ui.label('Local Search')
             ui.label(
                 'Find nearby systems and matching stations around a system. '
-                'Max data age is inherited from the left pane.'
+                'Max data age comes from your commander details.'
             ).classes('text-sm text-gray-600')
             with ui.row().classes('w-full items-end gap-3'):
                 build_system_autocomplete_input(
@@ -625,6 +625,15 @@ class LocalWorkspace(DraftValueHelper):
                     'Limit stations to ones with price data or flagged as '
                     'having a market.'
                 )
+                ui.checkbox(
+                    'Only systems with stations',
+                    value=self._bool_value(self.draft.main_values, 'stations'),
+                    on_change=lambda event: self._set_bool(
+                        self.draft.main_values,
+                        'stations',
+                        event.value,
+                    ),
+                ).tooltip('Leave out systems with nowhere to dock.')
     
     def _build_filter_section(self) -> None:
         # Shared filters cover the tri-state station traits and pad sizes.
@@ -698,8 +707,6 @@ class MarketWorkspace(DraftValueHelper):
         with ui.column().classes('w-full gap-3'):
             self._build_station_section()
             self._build_view_section()
-            with ui.row().classes('gap-2'):
-                ui.button('Execute Market', on_click=self.on_execute)
     
     def _build_station_section(self) -> None:
         with ui.card().classes('w-full'):
@@ -914,13 +921,11 @@ class OldDataWorkspace(DraftValueHelper):
         self.suggest_systems = suggest_systems
     
     def build(self) -> None:
-        dialog = self._build_extended_dialog()
         with ui.column().classes('w-full gap-3'):
             self._build_search_section()
             self._build_filter_section()
-            with ui.row().classes('gap-2'):
-                ui.button('Execute Old Data', on_click=self.on_execute)
-                ui.button('Extended Options', on_click=dialog.open)
+            with advanced_section(self.draft.advanced_values):
+                self._build_advanced_fields()
     
     def _build_search_section(self) -> None:
         # Old Data keeps the everyday search inputs on the main pane; the dialog
@@ -930,7 +935,7 @@ class OldDataWorkspace(DraftValueHelper):
             ui.label('Old Data Search')
             ui.label(
                 'Find stations with stale market data so you can revisit and '
-                'refresh them. Left-pane max data age is not used here.'
+                'refresh them. Your commander max data age is not used here.'
             ).classes('text-sm text-gray-600')
             build_system_autocomplete_input(
                 label='Near',
@@ -978,32 +983,28 @@ class OldDataWorkspace(DraftValueHelper):
             set_pad_size_flag=self._set_pad_size_flag,
         )
     
-    def _build_extended_dialog(self) -> ui.dialog:
+    def _build_advanced_fields(self) -> None:
         # Limit and LS max are advanced-only knobs, so they live separately from
         # the main near/distance/age search controls.
         values = self.draft.advanced_values
-        dialog = ui.dialog()
-        with dialog, ui.card().style('min-width: 48rem; max-width: 95vw;'):
-            ui.label('Extended Options')
-            with ui.row().classes('w-full items-center gap-3'):
-                ui.number(
-                    'Limit',
-                    value=self._number_value(values, 'limit'),
-                    min=0,
-                    step=1,
-                    precision=0,
-                    on_change=lambda event: self._set_int(values, 'limit', event.value, 'Limit'),
-                ).classes('w-32').tooltip('Maximum number of results to show.')
-                ui.label('Maximum number of stations to return.').classes('text-sm text-gray-600')
-            with ui.row().classes('w-full items-center gap-3'):
-                ui.number(
-                    'LS max',
-                    value=self._number_value(values, 'lsMax'),
-                    min=0,
-                    step=1,
-                    precision=0,
-                    on_change=lambda event: self._set_int(values, 'lsMax', event.value, 'LS max'),
-                ).classes('w-40').tooltip('Only consider stations up to this many ls from their star.')
-                ui.label('Only include stations within this many ls of arrival.').classes('text-sm text-gray-600')
-        return dialog
+        with ui.row().classes('w-full items-center gap-3'):
+            ui.number(
+                'Limit',
+                value=self._number_value(values, 'limit'),
+                min=0,
+                step=1,
+                precision=0,
+                on_change=lambda event: self._set_int(values, 'limit', event.value, 'Limit'),
+            ).classes('w-32').tooltip('Maximum number of results to show.')
+            ui.label('Maximum number of stations to return.').classes('text-sm text-gray-600')
+        with ui.row().classes('w-full items-center gap-3'):
+            ui.number(
+                'LS max',
+                value=self._number_value(values, 'lsMax'),
+                min=0,
+                step=1,
+                precision=0,
+                on_change=lambda event: self._set_int(values, 'lsMax', event.value, 'LS max'),
+            ).classes('w-40').tooltip('Only consider stations up to this many ls from their star.')
+            ui.label('Only include stations within this many ls of arrival.').classes('text-sm text-gray-600')
 

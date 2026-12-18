@@ -210,7 +210,7 @@ class RunChecklist:
     def build(self) -> None:
         self.dialog = ui.dialog().props('persistent')
         with self.dialog, ui.card().style(
-            'min-width: 34rem; max-width: 95vw;'
+            'width: min(34rem, 95vw); max-width: 95vw;'
         ).classes('gap-3'):
             self._content = ui.column().classes('w-full gap-3')
             with ui.row().classes('w-full justify-end'):

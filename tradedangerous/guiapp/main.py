@@ -21,7 +21,9 @@ from .profiles import (
     LAUNCHER_PORT_MIN,
     load_gui_store,
 )
-from .shell import AppShell, COMMAND_OPTIONS
+from .shell import AppShell
+from .tools import TOOLS, tool_label
+from .window_state import remember_window, starting_geometry
 from . import native_bridge
 
 # Let the user select (and so manually copy) text in the native window. pywebview
@@ -31,6 +33,9 @@ from . import native_bridge
 # which re-imports this module and reads core.app.native.window_args when it
 # creates the window (spawn does not inherit the parent's runtime state).
 app.native.window_args['text_select'] = True
+# Saving a result as CSV is a download, which pywebview blocks by default. It
+# asks where to save each file.
+app.native.settings['ALLOW_DOWNLOADS'] = True
 
 _ORIGINAL_NATIVE_ACTIVATE: Callable[..., None] | None = None
 _NATIVE_WINDOW_CLOSE_SHARED_STATE: Any = None
@@ -96,9 +101,7 @@ class NativeWindowCloseState:
 
 
 def _command_label(command: str | None) -> str:
-    if not command:
-        return 'Command'
-    return COMMAND_OPTIONS.get(command, str(command).title())
+    return tool_label(command)
 
 
 def _terminate_native_worker(pid: int) -> None:
@@ -194,12 +197,15 @@ def _open_window_with_close_handler(
         'frameless': frameless,
         **core.app.native.window_args,
     }
+    # Open where the window was last time, or sized to suit this screen.
+    window_kwargs.update(starting_geometry(native_mode.webview))
     native_mode.webview.settings.update(**core.app.native.settings)
     window = native_mode.webview.create_window(**window_kwargs)
     assert window is not None
     
     closed = Event()
     window.events.closed += closed.set
+    remember_window(window, native_mode.webview)
     if shared_state is not None:
         _bind_native_close_handler(window, shared_state)
     native_mode._bind_pywebview_events(window, event_sender)
@@ -596,10 +602,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         _restore_native_activate_shim()
 
     @ui.page('/')
-    def index() -> None:
+    @ui.page('/tool/{tool_id}')
+    def index(tool_id: str | None = None) -> None:
         # Build a fresh shell per client page so browser sessions do not share
         # mutable SessionState, while still reading the same persisted GUI store.
         store = load_gui_store()
+        if tool_id in TOOLS:
+            store.selected_command = tool_id
         shell = AppShell(store, window_close_state=window_close_state)
         shell.build()
 

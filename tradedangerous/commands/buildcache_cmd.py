@@ -6,7 +6,7 @@ from .exceptions import CommandLineError
 from .parsing import ParseArgument
 from .commandenv import Needs
 
-from tradedangerous.db import get_session_factory
+from tradedangerous.db import get_session_factory, legality
 from tradedangerous.db.lifecycle import reset_db
 from tradedangerous.db.import_csv import processImportFile
 from tradedangerous.fs import file_line_count
@@ -136,6 +136,7 @@ def _rebuild_database(engine, data_dir, tdenv) -> None:
                             "Remove it or add the column definition line.",
                             import_path,
                         )
+            legality.restore(session)
             prog.increment(1)
             with prog.sub_task(description="Save DB"):
                 session.commit()

@@ -4,8 +4,10 @@ import sys
 
 from .commandenv import Needs
 from .exceptions import CommandLineError, PlannerResultError
+from .legality import excluded_text, requested_mode
 from .parsing import (
     BlackMarketSwitch, FleetCarrierArgument, MutuallyExclusiveGroup,
+    LegalOnlySwitch, LegalStrictSwitch,
     SettlementArgument, ParseArgument,
     PlanetaryArgument,
 )
@@ -23,7 +25,7 @@ from tradedangerous.planner.failures import (
     UnknownPlace,
     UnsupportedRunShape,
 )
-from tradedangerous.planner import resolver
+from tradedangerous.planner import data_gateway, resolver
 from tradedangerous.planner.render_checklist import render_checklist
 from tradedangerous.planner.render_text import render_run_result
 from tradedangerous.planner.run_route import plan_route
@@ -194,6 +196,8 @@ switches = [
     FleetCarrierArgument(),
     SettlementArgument(),
     BlackMarketSwitch(),
+    LegalOnlySwitch(),
+    LegalStrictSwitch(),
     ParseArgument('--ls-penalty', '--lsp',
         help = "Penalty per 1kls stations are from their stars.",
         default = 12.5,
@@ -463,6 +467,36 @@ def _planner_result_message(exc, request) -> str:
         "No profitable trade was found with the current jump settings.\n"
         "\n"
         "Try increasing --jumps-per or relaxing filters."
+    )
+
+
+def _count_illegal_trades(session, request, result) -> int:
+    """Profitable trades along the chosen routes that legality ruled out.
+
+    Not every trade the search passed over: that is unknowable without a
+    second search. This is what a commander flying these hops would notice.
+    """
+
+    if request.legality is None:
+        return 0
+    unfiltered = dataclasses.replace(request, legality=None)
+    legs = {}
+    for route in result.routes:
+        for hop in route.hops:
+            source, destination = hop.source_station, hop.destination_station
+            legs[source.station_id, destination.station_id] = (source, destination)
+    budget = int(request.starting_credits or 0) - request.insurance_reserve
+
+    def trades(source, destination, rules):
+        return len(data_gateway.fetch_station_pair_candidates(
+            session, source, destination, rules,
+            available_credits=budget, classify_zero_result=False,
+        ))
+
+    return sum(
+        trades(source, destination, unfiltered)
+        - trades(source, destination, request)
+        for source, destination in legs.values()
     )
 
 
@@ -778,6 +812,9 @@ def run(results, cmdenv, tdb):
         # TradeORM lookup. The planner then consumes the resolved DTOs and never
         # touches the database handle for name resolution.
         request = _resolve_request_endpoints(request, tdb)
+        request = dataclasses.replace(
+            request, legality=requested_mode(cmdenv, session),
+        )
 
         # Both endpoints omitted: the galaxy-wide search. It is markedly
         # slower than a search that names either endpoint, so it runs
@@ -817,6 +854,9 @@ def run(results, cmdenv, tdb):
 
         results.data = plan_route(session, request)
         results.summary.exception = ""
+        results.summary.excluded = _count_illegal_trades(
+            session, request, results.data,
+        )
     except (
         NoProfitableTrades,
         NoReachableRoute,
@@ -825,9 +865,16 @@ def run(results, cmdenv, tdb):
         # The new planner has the context to say what actually
         # happened; do not wrap in NoDataError's generic 'possible
         # causes' footer, which is wrong for these failures.
-        raise PlannerResultError(
-            _planner_result_message(exc, request)
-        ) from exc
+        message = _planner_result_message(exc, request)
+        if request.legality:
+            message += (
+                "\n\nGoods that are illegal where they would be sold were "
+                "left out."
+                if request.legality == "known" else
+                "\n\nOnly stations whose rules are known, and goods that are "
+                "legal there, were considered."
+            )
+        raise PlannerResultError(message) from exc
     except (AmbiguousPlace, InvalidRunRequest, UnknownPlace) as exc:
         raise CommandLineError(exc.message) from exc
     except PlannerFailure as exc:
@@ -895,3 +942,9 @@ def render(results, cmdenv, tdb):
             # The shared Console falls back to 80 when output is not a tty, so
             # pipes and redirects still get the portable width without --narrow.
             cmdenv.console.print(rendered, highlight=False)
+        excluded = getattr(results.summary, "excluded", 0)
+        if excluded:
+            cmdenv.console.print(
+                f"Along these routes, {excluded_text(excluded, cmdenv)}",
+                highlight=False,
+            )
