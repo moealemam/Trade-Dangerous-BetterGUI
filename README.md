@@ -61,6 +61,8 @@ Note that it could have just told us to pick up 6 Titanium (the max we could aff
 
 If you want to give Trade Dangerous a try, look no further than the [Setup Guide](https://github.com/eyeonus/Trade-Dangerous/wiki/Setup-Guide "Setup Guide") and the [User Guide](https://github.com/eyeonus/Trade-Dangerous/wiki/User-Guide "User Guide").
 
+Prefer a window to a terminal? See the [GUI guide](docs/GUI.md).
+
 Curious about programming with Trade Dangerous/Python? Take the [Python Quick Peek](https://github.com/eyeonus/Trade-Dangerous/wiki/Python-Quick-Peek "Python Quick Peek").
 
 ### AI-assisted development disclosure

@@ -1,5 +1,5 @@
 ; Change the version here for each release.
-#define AppVer "0.1"
+#define AppVer "0.2"
 
 [Setup]
 AppId=TradeDangerousBetterGUI

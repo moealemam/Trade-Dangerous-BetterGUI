@@ -228,6 +228,17 @@ _TOOLS: tuple[ToolSpec, ...] = (
         ),
     ),
     ToolSpec(
+        tool_id='browse',
+        label='Browse',
+        group='find',
+        icon='travel_explore',
+        summary='Look up a station, a system or a commodity.',
+        build_workspace=workspaces.build_browse_workspace,
+        # Reads the database directly: nothing to run, so no results pane.
+        input_only=True,
+        executable=False,
+    ),
+    ToolSpec(
         tool_id='nav',
         label='Nav',
         group='plan',

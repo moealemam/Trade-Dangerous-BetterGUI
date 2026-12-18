@@ -35,15 +35,20 @@ from .home_view import live_status_text
 from .run_checklist import RunChecklist
 from .checklist_store import store_checklist
 from .data_tools import coverage_text
+from . import presets, wizard
+from .accessibility import A11Y_SCRIPT, build_skip_links
+from .cli_help import command_text, option_help
 from .entities import Entity
 from . import native_bridge
 from . import feedback
 from .feedback import Action, Failure, FeedbackCenter, explain_failure
 from .form_errors import clear_form_errors, show_form_errors
 from .job import Job
+from .wizard import FirstRouteDialog, GuideDialog
 from .layout import (
     EntityMenu,
     JobView,
+    ToolExtras,
     ToolNavigation,
     build_header,
     fill_location_sheet,
@@ -179,6 +184,9 @@ class AppShell:
         # What the running search was asked, to keep with its result.
         self.running_request: GuiCommandRequest | None = None
         self.entity_menu = EntityMenu(self)
+        self.tool_extras = ToolExtras(self)
+        # Where Browse has been, most recent last, for its Back button.
+        self.browse_trail: list[dict[str, Any]] = []
         # Tools whose form is folded into the summary bar (narrow layouts).
         self.folded: set[str] = set()
         self.last_error_command: str | None = None
@@ -219,7 +227,7 @@ class AppShell:
             '</style>'
         )
         
-        ui.add_body_html(f'<script>{_PAGE_SCRIPT}</script>')
+        ui.add_body_html(f'<script>{_PAGE_SCRIPT}{A11Y_SCRIPT}</script>')
         ui.on('td_key', self._on_page_key)
 
         self._build_command_switch_dialog()
@@ -235,6 +243,7 @@ class AppShell:
             'td-app td-theme-default'
         )
         with self.root_container:
+            build_skip_links()
             build_header(self)
             self.job_view.build_top_bar()
             self.search_database_error_label = ui.label('').classes(
@@ -251,6 +260,8 @@ class AppShell:
         self._apply_theme()
         self._refresh_ui()
         ui.timer(0.1, self._load_data_age, once=True)
+        if wizard.needs_guide(self.store) or wizard.needs_route_step(self.store):
+            ui.timer(0.4, self.start_guide, once=True)
         ui.timer(0.5, self._poll_live, once=True)
         ui.timer(LIVE_POLL_SECONDS, self._poll_live)
         # Keep "3h old" honest while the window stays open.
@@ -258,13 +269,16 @@ class AppShell:
 
     def _build_page(self) -> None:
         with ui.element('main').classes('td-page') as self.page:
-            with ui.element('section').classes('td-form-pane'):
+            with ui.element('section').classes('td-form-pane').props(
+                'id=td-form aria-label="Form"'
+            ):
                 self.form_host = ui.column().classes('td-form-body gap-3')
             with ui.element('div').classes('td-action-bar'):
                 self.summary_label = ui.label('').classes('td-summary')
                 ui.button(
                     'Edit', icon='edit', on_click=self.unfold_form,
                 ).props('flat dense no-caps').classes('td-edit').mark('edit-form')
+                self.tool_extras.build()
                 self.run_button = ui.button(
                     'Run', on_click=self._on_run_button,
                 ).props('no-caps').classes('td-run').mark('run-tool')
@@ -828,6 +842,35 @@ class AppShell:
         feedback.success(f'Copied {len(copied)} profile values into draft overrides.')
         self._refresh_ui()
     
+    def _current_request(
+        self, confirm_unanchored: bool = False,
+    ) -> GuiCommandRequest:
+        """The form, with the commander and ship, as one self-contained request."""
+        # Drafts only store per-command fields. Snapshot the current left-pane
+        # commander and ship context so execution is self-contained.
+        return GuiCommandRequest(
+            command=self.session.selected_command,
+            main_values=dict(self.session.draft.main_values),
+            advanced_values=dict(self.session.draft.advanced_values),
+            context_overrides=dict(self.session.draft.context_overrides),
+            global_values={
+                'commander_name': self.session.global_state.commander_name,
+                'credits': self.session.global_state.credits,
+                'max_data_age_days': self.session.global_state.max_data_age_days,
+                'legalityKnown': self.legality_known is True,
+            },
+            ship_profile_values={
+                'ship_name': self.session.ship_state.ship_name,
+                'capacity': self.session.ship_state.capacity,
+                'reserved_capacity': self.session.ship_state.reserved_capacity,
+                'insurance': self.session.ship_state.insurance,
+                'jump_range_full_ly': self.session.ship_state.jump_range_full_ly,
+                'jump_range_empty_ly': self.session.ship_state.jump_range_empty_ly,
+            },
+            journal_dir=self.store.journal_dir,
+            confirm_unanchored=confirm_unanchored,
+        )
+
     async def _on_execute_command(self) -> None:
         tool = get_tool(self.session.selected_command)
         if tool is not None and not tool.executable:
@@ -883,6 +926,9 @@ class AppShell:
                 self._record_import(request)
                 self._persist_initial_import_data_mode(request)
                 self._announce_import()
+                if wizard.needs_route_step(self.store):
+                    with self.root_container:
+                        ui.timer(0.5, self.offer_first_route, once=True)
                 command_select = getattr(self, 'command_select', None)
                 if command_select is not None:
                     if self.store.data_mode is None:
@@ -945,28 +991,7 @@ class AppShell:
 
         # Drafts only store per-command fields. Snapshot the current left-pane
         # commander and ship context so execution is self-contained.
-        request = GuiCommandRequest(
-            command=self.session.selected_command,
-            main_values=dict(self.session.draft.main_values),
-            advanced_values=dict(self.session.draft.advanced_values),
-            context_overrides=dict(self.session.draft.context_overrides),
-            global_values={
-                'commander_name': self.session.global_state.commander_name,
-                'credits': self.session.global_state.credits,
-                'max_data_age_days': self.session.global_state.max_data_age_days,
-                'legalityKnown': self.legality_known is True,
-            },
-            ship_profile_values={
-                'ship_name': self.session.ship_state.ship_name,
-                'capacity': self.session.ship_state.capacity,
-                'reserved_capacity': self.session.ship_state.reserved_capacity,
-                'insurance': self.session.ship_state.insurance,
-                'jump_range_full_ly': self.session.ship_state.jump_range_full_ly,
-                'jump_range_empty_ly': self.session.ship_state.jump_range_empty_ly,
-            },
-            journal_dir=self.store.journal_dir,
-            confirm_unanchored=confirm_unanchored,
-        )
+        request = self._current_request(confirm_unanchored)
         
         problems = self.executor.validate_request(request)
         if problems:
@@ -1400,6 +1425,238 @@ class AppShell:
         feedback.success(
             f'{name} added to {label}',
             actions=(Action('Undo', lambda: save(before)),),
+        )
+
+    # -- the first-run guide ---------------------------------------------------
+
+    async def start_guide(self) -> None:
+        """Show the guide on a first run, and then the route step once data is in."""
+        if wizard.needs_guide(self.store):
+            answers = await GuideDialog(
+                journal_dir=self.store.journal_dir,
+                ship_name=self.session.ship_state.ship_name,
+            ).ask()
+            if answers is None:
+                wizard.finish(self.store, route_next=False)
+                save_gui_store(self.store)
+                return
+            await self.apply_guide(answers)
+        elif wizard.needs_route_step(self.store):
+            await self.offer_first_route()
+
+    async def apply_guide(self, answers: wizard.GuideAnswers) -> None:
+        """Put the guide's answers where they live, then start the import."""
+        if answers.journal_dir:
+            self._on_journal_dir_changed(answers.journal_dir)
+        if answers.follow_game:
+            self.set_pref('live_journal', True)
+        ship = self.session.ship_state
+        if answers.ship_name:
+            ship.ship_name = answers.ship_name
+        if answers.capacity:
+            ship.capacity = answers.capacity
+        if answers.jump_range:
+            ship.jump_range_full_ly = answers.jump_range
+            if ship.jump_range_empty_ly is None:
+                ship.jump_range_empty_ly = answers.jump_range
+        self.session.mark_ship_dirty()
+        self.session.save_ship_profile(self.store)
+        wizard.finish(self.store, route_next=True)
+        save_gui_store(self.store)
+        await self.open_import(answers.source)
+
+    async def offer_first_route(self) -> None:
+        """The guide's last step, once there is something to plan with."""
+        wizard.finish(self.store, route_next=False)
+        save_gui_store(self.store)
+        asked = await FirstRouteDialog(start=self.store.location_system).ask()
+        if asked is None:
+            return
+        start, end = asked
+        self.set_location(start, None)
+        await self.open_tool_with('run', {
+            'startSystem': start, 'starting': start,
+            'ending': end, 'endSystem': end, 'goalSystem': None,
+        }, run=True)
+
+    def restart_guide(self) -> None:
+        wizard.restart(self.store)
+        save_gui_store(self.store)
+        if self.store.data_mode is None:
+            ui.timer(0, self.start_guide, once=True)
+        else:
+            feedback.info(
+                'The guide shows only on a first run. Use Import and the ship '
+                'profile to change those answers.'
+            )
+
+    # -- presets, the command line and option help ---------------------------
+
+    def command_line(self) -> str | None:
+        """The open tool's form as a CLI command, or None if it has none."""
+        argv = self.executor.command_line(self._current_request())
+        return None if argv is None else command_text(argv)
+
+    async def show_cli_command(self) -> None:
+        line = self.command_line()
+        if line is None:
+            feedback.info('This form has no command-line equivalent.')
+            return
+        dialog = ui.dialog()
+        with dialog, ui.card().style('width: min(44rem, 92vw); max-width: 92vw;'):
+            ui.label('Equivalent command').classes('text-lg')
+            ui.label(
+                'Run this in a terminal for the same search, or paste it into '
+                'a bug report. It uses what is in the form and your ship '
+                'details right now.'
+            ).classes('text-sm td-muted')
+            ui.label(line).classes(
+                'font-mono text-sm whitespace-pre-wrap td-selectable td-cli'
+            ).mark('cli-text')
+            with ui.row().classes('w-full justify-end gap-2'):
+                ui.button(
+                    'Copy', icon='content_copy',
+                    on_click=lambda: self._copy_text_to_clipboard(
+                        line, 'Command',
+                    ),
+                ).props('flat no-caps').mark('copy-cli')
+                ui.button('Close', on_click=dialog.close).props('no-caps')
+        dialog.open()
+
+    async def show_option_help(self) -> None:
+        command = self.session.selected_command
+        options = option_help(command)
+        dialog = ui.dialog()
+        with dialog, ui.card().style(
+            'width: min(46rem, 92vw); max-width: 92vw; max-height: 85vh;'
+        ):
+            ui.label(f'{tool_label(command)}: what the options mean').classes(
+                'text-lg'
+            )
+            ui.label(
+                'These are the command-line options each setting corresponds '
+                'to, with the text the command itself gives for them.'
+            ).classes('text-sm td-muted')
+            with ui.scroll_area().classes('w-full').style('height: 50vh;'):
+                with ui.element('dl').classes('td-help').mark('option-list'):
+                    for option in options:
+                        with ui.element('div'):
+                            with ui.element('dt'):
+                                ui.label(option.usage).classes('font-mono')
+                            with ui.element('dd'):
+                                ui.label(option.help)
+            with ui.row().classes('w-full justify-end'):
+                ui.button('Close', on_click=dialog.close).props('no-caps')
+        dialog.open()
+
+    async def ask_save_preset(self) -> None:
+        command = self.session.selected_command
+        dialog = ui.dialog()
+        with dialog, ui.card().style('width: min(26rem, 92vw);'):
+            ui.label('Save as a preset').classes('text-lg')
+            ui.label(
+                f'Keeps this {tool_label(command)} form under a name. Your '
+                'ship and commander details are not part of it.'
+            ).classes('text-sm td-muted')
+            box = ui.input('Name', placeholder='Big hauler loop').props(
+                'outlined dense autofocus maxlength=60'
+            ).classes('w-full').mark('preset-name')
+            with ui.row().classes('w-full justify-end gap-2'):
+                ui.button(
+                    'Cancel', on_click=lambda: dialog.submit(None),
+                ).props('outline no-caps')
+                ui.button(
+                    'Save', on_click=lambda: dialog.submit(box.value),
+                ).props('no-caps').mark('save-preset-confirm')
+            box.on('keydown.enter', lambda: dialog.submit(box.value))
+        name = await dialog
+        if name is None:
+            return
+        if not presets.clean_name(name):
+            feedback.warning('A preset needs a name.')
+            return
+        existing = presets.find(self.store, command, name)
+        if existing is not None and not await self._confirm(
+            'Replace the preset?',
+            f'There is already a preset called "{existing}". Saving replaces it.',
+            'Replace',
+        ):
+            return
+        stored = presets.save(
+            self.store, command, name, self.session.draft,
+        )
+        save_gui_store(self.store)
+        feedback.success(f'Saved the preset "{stored}".')
+
+    def apply_preset(self, name: str) -> None:
+        command = self.session.selected_command
+        if not presets.apply(self.store, command, name):
+            feedback.warning(f'There is no preset called "{name}".')
+            return
+        save_gui_store(self.store)
+        self.unfold_form()
+        self._render_form()
+        self._refresh_action_bar()
+        feedback.success(f'Loaded the preset "{name}".')
+
+    def delete_preset(self, name: str) -> None:
+        command = self.session.selected_command
+        before = presets.load(self.store, command, name)
+        if before is None or not presets.delete(self.store, command, name):
+            return
+        save_gui_store(self.store)
+        self.tool_extras.fill()
+
+        def undo() -> None:
+            self.store.presets.setdefault(command, {})[name] = before.to_dict()
+            save_gui_store(self.store)
+
+        feedback.success(
+            f'Deleted the preset "{name}".', actions=(Action('Undo', undo),),
+        )
+
+    # -- browsing -----------------------------------------------------------
+
+    def _browse_values(self) -> dict[str, Any]:
+        return self.store.get_or_create_draft('browse').main_values
+
+    def save_browse_state(self) -> None:
+        save_gui_store(self.store)
+
+    async def show_in_browser(
+        self, kind: str, name: str, system: str | None = None,
+        *, remember: bool = True,
+    ) -> None:
+        """Open the Browse page on a station, system or commodity."""
+        values = self._browse_values()
+        here = {key: values.get(key) for key in ('kind', 'name', 'system')}
+        if remember and here['name'] and here != {
+            'kind': kind, 'name': name or None, 'system': system,
+        }:
+            self.browse_trail.append(here)
+            del self.browse_trail[:-20]
+        await self.open_tool_with('browse', {
+            'kind': kind, 'name': name or None, 'system': system,
+            # Each kind has its own sensible reach.
+            'radius': None,
+        })
+
+    async def browse_entity(self, entity: Entity) -> None:
+        """Open the page for a place or commodity found in a result."""
+        if entity.kind == 'station':
+            await self.show_in_browser('station', entity.name, entity.system)
+        elif entity.kind == 'system':
+            await self.show_in_browser('system', entity.name)
+        elif entity.kind == 'item':
+            await self.show_in_browser('item', entity.name)
+
+    async def browse_back(self) -> None:
+        if not self.browse_trail:
+            return
+        was = self.browse_trail.pop()
+        await self.show_in_browser(
+            was['kind'] or 'station', was['name'] or '', was['system'],
+            remember=False,
         )
 
     def move_to(self, system: str, station: str | None) -> None:
@@ -2017,6 +2274,7 @@ class AppShell:
         )
         if is_input_only(command):
             return
+        self.tool_extras.refresh()
         if self.other_search is not None:
             search = self._shown_search()
             self.other_search.set_visibility(

@@ -43,9 +43,12 @@ def _goods_actions(shell: 'AppShell', entity: Entity) -> list[MenuAction]:
             values['near'] = near
         return shell.open_tool_with(tool_id, values, run=True)
 
-    actions = [MenuAction(
+    actions = []
+    if entity.kind == 'item':
+        actions.append(_page_action(shell, entity))
+    actions.append(MenuAction(
         f'Where to buy{around}', 'shopping_cart', lambda: search('buy'),
-    )]
+    ))
     if entity.kind == 'item':
         actions += [
             MenuAction(f'Where to sell{around}', 'sell', lambda: search('sell')),
@@ -85,7 +88,7 @@ def _place_actions(shell: 'AppShell', entity: Entity) -> list[MenuAction]:
             values['goalSystem'] = None
         return shell.open_tool_with('run', values)
 
-    actions = []
+    actions = [_page_action(shell, entity)]
     if station:
         actions += [
             MenuAction('Show market', 'storefront', lambda: market(None)),
@@ -135,6 +138,16 @@ def _place_actions(shell: 'AppShell', entity: Entity) -> list[MenuAction]:
     if station:
         actions.append(_copy_action(shell, 'Copy station name', station))
     return actions
+
+
+def _page_action(shell: 'AppShell', entity: Entity) -> MenuAction:
+    """Open the entity's own page in Browse."""
+    what = {'station': 'station', 'system': 'system', 'item': 'commodity'}
+    return MenuAction(
+        f'Open {what[entity.kind]} page',
+        'travel_explore',
+        lambda: shell.browse_entity(entity),
+    )
 
 
 def _copy_action(shell: 'AppShell', label: str, text: str) -> MenuAction:

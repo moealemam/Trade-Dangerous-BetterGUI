@@ -30,6 +30,7 @@ TOOL_MARKERS: dict[str, str] = {
     'trade': 'Direct Route',
     'local': 'Local Search',
     'market': 'Market Station',
+    'browse': 'Search for a station',
     'nav': 'Navigation Route',
     'olddata': 'Old Data Search',
     'import': 'Start Import',

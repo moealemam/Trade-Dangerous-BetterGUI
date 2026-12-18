@@ -56,6 +56,24 @@ def _load_data_mode(data: dict[str, Any]) -> DataMode | None:
         return value
     return 'crowdsourced'
 
+def _load_presets(data: Any) -> dict[str, dict[str, dict[str, Any]]]:
+    """Saved presets, dropping anything that is not a name and a form."""
+    loaded: dict[str, dict[str, dict[str, Any]]] = {}
+    if not isinstance(data, dict):
+        return loaded
+    for tool, named in data.items():
+        if not isinstance(named, dict):
+            continue
+        kept = {
+            str(name): CommandDraft.from_dict(saved).to_dict()
+            for name, saved in named.items()
+            if str(name).strip() and isinstance(saved, dict)
+        }
+        if kept:
+            loaded[str(tool)] = kept
+    return loaded
+
+
 @dataclass(slots=True)
 class GlobalSettings:
     """Persisted commander-wide defaults shown in the left pane."""
@@ -151,6 +169,8 @@ class GuiStore:
     # Where the commander is, from the journal or set by hand.
     location_system: str | None = None
     location_station: str | None = None
+    # Named forms per tool: {tool id: {preset name: CommandDraft as a dict}}.
+    presets: dict[str, dict[str, dict[str, Any]]] = field(default_factory=dict)
     
     @classmethod
     def default(cls) -> 'GuiStore':
@@ -190,6 +210,7 @@ class GuiStore:
             layout=dict(data.get('layout') or {}),
             location_system=(data.get('location_system') or None),
             location_station=(data.get('location_station') or None),
+            presets=_load_presets(data.get('presets')),
         )
         store.ensure_defaults()
         return store
@@ -211,6 +232,10 @@ class GuiStore:
             'layout': dict(self.layout),
             'location_system': self.location_system,
             'location_station': self.location_station,
+            'presets': {
+                tool: {name: dict(saved) for name, saved in named.items()}
+                for tool, named in self.presets.items() if named
+            },
         }
     
     def ensure_defaults(self) -> None:

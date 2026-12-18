@@ -1,11 +1,11 @@
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Literal
+from typing import Literal, TypeVar
 
 from sqlalchemy import func
 from sqlalchemy.exc import SQLAlchemyError
@@ -18,6 +18,9 @@ from tradedangerous.db.orm_models import (
     Category, Item, Ship, Station, StationItem, System,
 )
 from tradedangerous.db.paths import resolve_db_config_path
+
+T = TypeVar('T')
+
 
 class GuiSearchDatabaseError(RuntimeError):
     """Raised when a database-backed GUI lookup cannot be performed."""
@@ -67,6 +70,11 @@ class GuiSearchService:
             value = datetime.fromisoformat(str(value))
         return value.replace(tzinfo=None)
     
+    def browse(self, work: Callable[[Session], T]) -> T:
+        """Run a read-only lookup in a session of its own."""
+        with _database_session(self._session_factory) as session:
+            return work(session)
+
     def legality_coverage(self) -> legality.Coverage:
         """How many stations' prohibited goods are known, and how recently."""
         with _database_session(self._session_factory) as session:

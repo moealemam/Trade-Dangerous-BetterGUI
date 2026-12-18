@@ -15,6 +15,7 @@ from __future__ import annotations
 from functools import partial
 from typing import TYPE_CHECKING
 
+from tradedangerous.guiapp.browse_view import BrowseWorkspace
 from tradedangerous.guiapp.buy_sell_view import BuySellWorkspace
 from tradedangerous.guiapp.command_views import (
     LocalWorkspace,
@@ -167,6 +168,10 @@ def build_maintenance_workspace(shell: 'AppShell') -> None:
     ).build()
 
 
+def build_browse_workspace(shell: 'AppShell') -> None:
+    BrowseWorkspace(shell).build()
+
+
 def build_home_workspace(shell: 'AppShell') -> None:
     HomeWorkspace(shell).build()
 
@@ -176,6 +181,7 @@ def build_settings_workspace(shell: 'AppShell') -> None:
         pref=shell.pref,
         on_pref_changed=shell.set_pref,
         on_allow_desktop=shell.allow_desktop_notifications,
+        on_restart_guide=shell.restart_guide,
         selected_theme=shell._selected_theme(),
         selected_launcher_port=shell._selected_launcher_port(),
         selected_journal_dir=shell._selected_journal_dir(),

@@ -515,7 +515,7 @@ class TdExecutor:
             ),
         )
     
-    def _execute_run(self, request: GuiCommandRequest) -> GuiCommandResult:
+    def _argv_run(self, request: GuiCommandRequest) -> list[str]:
         resolved = request.resolved_values()
         context = request.effective_context()
         argv = build_run_argv(
@@ -524,9 +524,12 @@ class TdExecutor:
             append_option=self._append_option,
             append_flag=self._append_flag,
         )
-        return self._execute_td_command(request, argv)
+        return argv
+
+    def _execute_run(self, request: GuiCommandRequest) -> GuiCommandResult:
+        return self._execute_td_command(request, self._argv_run(request))
     
-    def _execute_buy(self, request: GuiCommandRequest) -> GuiCommandResult:
+    def _argv_buy(self, request: GuiCommandRequest) -> list[str]:
         resolved = self._global_command_resolved_values(request)
         argv = build_buy_argv(
             resolved=resolved,
@@ -534,9 +537,12 @@ class TdExecutor:
             append_flag=self._append_flag,
             split_search_terms=self._split_search_terms,
         )
-        return self._execute_td_command(request, argv)
+        return argv
+
+    def _execute_buy(self, request: GuiCommandRequest) -> GuiCommandResult:
+        return self._execute_td_command(request, self._argv_buy(request))
     
-    def _execute_sell(self, request: GuiCommandRequest) -> GuiCommandResult:
+    def _argv_sell(self, request: GuiCommandRequest) -> list[str]:
         resolved = self._global_command_resolved_values(request)
         argv = build_sell_argv(
             resolved=resolved,
@@ -544,49 +550,63 @@ class TdExecutor:
             append_flag=self._append_flag,
             split_search_terms=self._split_search_terms,
         )
-        return self._execute_td_command(request, argv)
+        return argv
+
+    def _execute_sell(self, request: GuiCommandRequest) -> GuiCommandResult:
+        return self._execute_td_command(request, self._argv_sell(request))
     
-    def _execute_trade(self, request: GuiCommandRequest) -> GuiCommandResult:
+    def _argv_trade(self, request: GuiCommandRequest) -> list[str]:
         resolved = self._global_command_resolved_values(request)
         argv = build_trade_argv(
             resolved=resolved,
             append_option=self._append_option,
             append_flag=self._append_flag,
         )
-        return self._execute_td_command(request, argv)
+        return argv
+
+    def _execute_trade(self, request: GuiCommandRequest) -> GuiCommandResult:
+        return self._execute_td_command(request, self._argv_trade(request))
     
-    def _execute_local(self, request: GuiCommandRequest) -> GuiCommandResult:
+    def _argv_local(self, request: GuiCommandRequest) -> list[str]:
         resolved = self._global_command_resolved_values(request)
         argv = build_local_argv(
             resolved=resolved,
             append_option=self._append_option,
             append_flag=self._append_flag,
         )
-        return self._execute_td_command(request, argv)
+        return argv
+
+    def _execute_local(self, request: GuiCommandRequest) -> GuiCommandResult:
+        return self._execute_td_command(request, self._argv_local(request))
     
-    def _execute_olddata(self, request: GuiCommandRequest) -> GuiCommandResult:
-        resolved = self._global_command_resolved_values(request)
-        argv = build_olddata_argv(
-            resolved=resolved,
+    def _argv_olddata(self, request: GuiCommandRequest) -> list[str]:
+        return build_olddata_argv(
+            resolved=self._global_command_resolved_values(request),
             append_option=self._append_option,
             append_flag=self._append_flag,
         )
-        result = self._execute_td_command(request, argv)
+
+    def _execute_olddata(self, request: GuiCommandRequest) -> GuiCommandResult:
+        resolved = self._global_command_resolved_values(request)
+        result = self._execute_td_command(request, self._argv_olddata(request))
         if isinstance(result.structured_result, dict):
             payload = dict(result.structured_result)
             payload['near'] = resolved.get('near')
             result.structured_result = payload
         return result
     
-    def _execute_market(self, request: GuiCommandRequest) -> GuiCommandResult:
+    def _argv_market(self, request: GuiCommandRequest) -> list[str]:
         resolved = self._global_command_resolved_values(request)
         argv = build_market_argv(
             resolved=resolved,
             append_flag=self._append_flag,
         )
-        return self._execute_td_command(request, argv)
+        return argv
+
+    def _execute_market(self, request: GuiCommandRequest) -> GuiCommandResult:
+        return self._execute_td_command(request, self._argv_market(request))
     
-    def _execute_nav(self, request: GuiCommandRequest) -> GuiCommandResult:
+    def _argv_nav(self, request: GuiCommandRequest) -> list[str]:
         resolved = self._global_command_resolved_values(request)
         argv = build_nav_argv(
             resolved=resolved,
@@ -594,16 +614,43 @@ class TdExecutor:
             append_flag=self._append_flag,
             split_search_terms=self._split_search_terms,
         )
-        return self._execute_td_command(request, argv)
+        return argv
+
+    def _execute_nav(self, request: GuiCommandRequest) -> GuiCommandResult:
+        return self._execute_td_command(request, self._argv_nav(request))
     
-    def _execute_export(self, request: GuiCommandRequest) -> GuiCommandResult:
+    def _argv_export(self, request: GuiCommandRequest) -> list[str]:
         values = request.main_values
-        resolved = {**values, 'tables': ','.join(export_tables(values))}
-        result = self._execute_td_command(request, build_export_argv(
-            resolved=resolved,
+        return build_export_argv(
+            resolved={**values, 'tables': ','.join(export_tables(values))},
             append_option=self._append_option,
             append_flag=self._append_flag,
-        ))
+        )
+
+    def command_line(self, request: GuiCommandRequest) -> list[str] | None:
+        """The CLI arguments a form would run, or None if it has no CLI form.
+
+        Builds nothing but the argument list: nothing is validated or run.
+        Maintenance and Import only have one when they would call the CLI.
+        """
+        if request.command == 'import':
+            return build_import_argv(
+                resolved=_drop_blank_values(request.main_values),
+                append_option=self._append_option,
+                append_flag=self._append_flag,
+            )
+        if request.command == 'maintenance':
+            if request.main_values.get('action') != 'rebuild':
+                return None
+            return build_rebuild_argv(
+                resolved=request.main_values, append_flag=self._append_flag,
+            )
+        builder = getattr(self, f'_argv_{request.command}', None)
+        return None if builder is None else builder(request)
+
+    def _execute_export(self, request: GuiCommandRequest) -> GuiCommandResult:
+        values = request.main_values
+        result = self._execute_td_command(request, self._argv_export(request))
         if result.ok:
             result.structured_result = {
                 'folder': str(export_folder(values)),

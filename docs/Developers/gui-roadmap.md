@@ -583,6 +583,31 @@ These pages query the ORM directly, with no CLI command behind them:
 - **Commodity** page: best buy and best sell prices near you, and price spread.
 All entity links from Phase 2 lead here.
 
+**Status: built (2026-12-19).**
+- **One Browse page** (Find group) holds all three: a Station / System / Commodity
+  switch, a name box with matches as you type, and a Back button. It reads the
+  database directly. It has no results pane, because nothing runs.
+- **Station:** type, system, distance from the star, pad, planetary / carrier /
+  settlement, services, the age of its prices, distance from your location, and
+  the full market with legality. "It isn't known what this station prohibits" is
+  shown when no legality data exists, which is different from prohibiting nothing.
+- **System:** coordinates, every station in it (closest to the star first, unknown
+  distances last), and nearby systems within a radius you set (30 ly by default).
+- **Commodity:** category, galaxy average, best price to buy and sell, the spread,
+  rare-goods origin, and a table each for where to buy and where to sell. Near
+  your location it only counts markets within a radius (50 ly by default);
+  without one it covers the galaxy. Sale prices carry the legality badge.
+- Every System, Station and Commodity menu now starts with **Open ... page**, and
+  names in the tables lead on to the next page. Back walks the last 20 pages.
+- **Decided:** the spread is the best sale less the best purchase and ignores how
+  far apart they are, and the page says so. A table is capped at 300 rows.
+- Code: `browse_data.py` (queries, no UI), `browse_view.py`, and
+  `GuiSearchService.browse()`. Tests: `tests/test_gui_phase5.py`.
+
+**Not checked yet:** MariaDB; the native window; a database large enough to show
+how slow a Commodity lookup is without a location set (it reads the cheapest and
+dearest 300 rows per side, using the price indexes).
+
 ### Phase 6: Polish
 - **Saved presets** per tool (for example "Big hauler loop" or "Rares run"). They are
   stored with the profiles.
@@ -593,6 +618,41 @@ All entity links from Phase 2 lead here.
 - Inline help for each field, taken from the argparse help text. Add a "Show
   equivalent CLI command" link (good for bug reports and power users).
 - Update the packaging (PyInstaller `.spec`, Inno Setup `.iss`) and the user docs.
+
+**Status: built (2026-12-19).** Where it differs from the plan:
+- **Presets** are saved per tool in `tradegui_state.json` with the profiles, from
+  the bookmark button beside Run. They hold the form only, never the ship or
+  commander, so one works with any ship. Saving over an existing name (in any
+  case) asks first; deleting offers Undo. Code: `presets.py`,
+  `layout/tool_extras.py`.
+- **The first-run guide** asks for the data source (EDDBlink or Spansh), the
+  journal folder and *Follow the game*, and the ship (name, capacity, laden jump
+  range). It then starts the import, and when the first import finishes it offers
+  a **first route** (start, optional destination), which fills in Run and runs it.
+  The route step waits because there is nothing to plan with before prices exist.
+  Skipping the guide is remembered; Settings can show it again on a fresh install.
+  Code: `wizard.py`.
+- **Equivalent command:** the terminal button shows the CLI line for the form as it
+  stands, built by the same argv builder that runs it (`TdExecutor.command_line`),
+  so the two can't disagree. Tools with no CLI form (Browse, Home, Settings,
+  optimise) have no button.
+- **Inline help is a list, not a tooltip on every field.** The help button lists each
+  CLI option the form can set, with argparse's own help text. Which options a
+  form reaches is found by running its argv builder, so the list can't drift.
+  Most fields already had tooltips; mapping every widget to its option would have
+  meant touching each form. Code: `cli_help.py`.
+- **Accessibility:** tooltips now open on keyboard focus and close on Esc, two
+  skip links lead to the form and the results, icon-only buttons have names, focus
+  outlines are always visible, and motion is reduced when the system asks. A test
+  checks that every text colour meets WCAG AA (4.5:1) in both themes; none needed
+  changing. Code: `accessibility.py`.
+- **Packaging:** the PyInstaller spec and the Inno Setup script needed no change.
+  The new modules are ordinary imports, and `themes.css` is already collected. The
+  user guide is `docs/GUI.md`.
+
+**Not checked yet:** the packaged build itself (not rebuilt); a screen reader (only
+the markup was checked); the guide's steps in a real first run (tested
+by driving the dialog, not by importing real data); the native window.
 
 ## 5. Testing strategy
 - Unit tests: argv builders and validators (extending `test_gui_exec_commands.py`).
@@ -629,7 +689,6 @@ All entity links from Phase 2 lead here.
 - Should NiceGUI stay the framework? (Recommended: yes. It is already invested in
   and handles the native window and packaging.)
 - Is live journal mode opt-in or on by default?
-- Is Phase 5 (browsers) in scope for v1 of the GUI, or does it come later?
 - Should background-completion desktop notifications be on by default, or opt-in?
 
 **Decided (2026-12-18):**

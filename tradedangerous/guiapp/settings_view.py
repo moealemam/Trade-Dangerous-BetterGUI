@@ -29,7 +29,9 @@ class SettingsWorkspace:
         pref: Callable[[str, bool], bool] = lambda _key, default: default,
         on_pref_changed: Callable[[str, bool], None] = lambda _key, _value: None,
         on_allow_desktop: Callable[[], Any] = lambda: None,
+        on_restart_guide: Callable[[], Any] = lambda: None,
     ) -> None:
+        self.on_restart_guide = on_restart_guide
         self.pref = pref
         self.on_pref_changed = on_pref_changed
         self.on_allow_desktop = on_allow_desktop
@@ -141,6 +143,16 @@ class SettingsWorkspace:
                     'Windows asks once. Without it, the window title shows '
                     'that a job has finished.'
                 )
+            with ui.card().classes('w-full gap-2'):
+                ui.label('Setup guide')
+                ui.label(
+                    'The guide that helps you get data, set your journal and '
+                    'enter your ship on a first run.'
+                ).classes('text-sm td-muted')
+                ui.button(
+                    'Show the setup guide again', icon='school',
+                    on_click=self.on_restart_guide,
+                ).props('flat no-caps').mark('restart-guide')
             with ui.card().classes('w-full gap-2'):
                 ui.label('Elite Dangerous')
                 ui.switch(
